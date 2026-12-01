@@ -96,7 +96,9 @@ static MRPt MRPtOf(MyPoint *p) { NSPoint q = [p point]; MRPt r = {q.x, q.y}; ret
 // Removes ROIs from a slice's list without freeing them during the removal (IsiX frees an ROI as
 // soon as the list lets go of it, and its notification makes the viewer walk the list that is
 // still being changed). They are released on the next pass of the run loop.
-// Removed ROIs waiting to be released (main thread only).
+// Removed ROIs waiting to be released (main thread only), each with the address of its viewer.
+// Never read an ROI's curView: IsiX keeps it as an unowned pointer, and reading it while the view
+// is being freed puts the freed view in the autorelease pool (a crash when the pool is drained).
 static NSMutableArray *MRGraveyard(void)
 {
     static NSMutableArray *g = nil;
@@ -104,27 +106,28 @@ static NSMutableArray *MRGraveyard(void)
     return g;
 }
 
-static void MRRemoveFromList(NSMutableArray *rois, NSIndexSet *idx)
+static void MRRemoveFromListOf(NSMutableArray *rois, NSIndexSet *idx, ViewerController *viewer)
 {
     if (![idx count]) return;
     NSArray *removed = [rois objectsAtIndexes:idx];
-    [MRGraveyard() addObjectsFromArray:removed];
+    NSValue *owner = [NSValue valueWithPointer:(__bridge const void *)viewer];
+    NSMutableArray *entries = [NSMutableArray array];
+    for (ROI *r in removed) [entries addObject:@[r, owner]];
+    [MRGraveyard() addObjectsFromArray:entries];
     [rois removeObjectsAtIndexes:idx];
     // Kept for a few seconds: IsiX may still hold an unowned pointer to a removed ROI (the one
     // under the mouse, the last one selected) until its next redraw or mouse event.
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        for (ROI *r in removed) {
-            NSUInteger i = [MRGraveyard() indexOfObjectIdenticalTo:r];
-            if (i != NSNotFound) [MRGraveyard() removeObjectAtIndex:i];
-        }
+        [MRGraveyard() removeObjectsInArray:entries];
     });
 }
 
-// A viewer is closing: removed ROIs that still point to its image view must not reach it later.
-static void MRForgetView(DCMView *view)
+// A viewer is closing: its removed ROIs must not reach its image view later.
+static void MRForgetViewer(ViewerController *viewer)
 {
-    if (!view) return;
-    for (ROI *r in MRGraveyard()) if ([r curView] == view) [r setCurView:nil];
+    const void *key = (__bridge const void *)viewer;
+    for (NSArray *entry in MRGraveyard())
+        if ([entry[1] pointerValue] == key) [(ROI *)entry[0] setCurView:nil];
 }
 
 static NSString *MRFormat(double v, int decimals, BOOL comma)
@@ -267,7 +270,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     return f;
 }
 
-// A button for a drawing tool: shown pressed (and in the accent colour) while the tool is active;
+// A button for a drawing tool: shown pressed and blue while the tool is active;
 // clicking it again stops the tool.
 - (NSButton *)toolButton:(NSString *)title kind:(NSString *)kind action:(SEL)action
 {
@@ -284,7 +287,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         NSButton *b = self.toolButtons[kind];
         BOOL on = [kind isEqualToString:@"eraser"] ? self.eraserMonitor != nil : [kind isEqualToString:self.armedKind ?: @""];
         [b setState:on ? NSControlStateValueOn : NSControlStateValueOff];
-        [b setBezelColor:on ? [NSColor controlAccentColor] : nil];
+        [b setBezelColor:on ? [NSColor systemBlueColor] : nil];
         [b setContentTintColor:on ? [NSColor whiteColor] : nil];
     }
 }
@@ -427,7 +430,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 - (void)viewerClosed:(NSNotification *)note
 {
     id v = [note object];
-    if ([v isKindOfClass:[ViewerController class]]) MRForgetView([(ViewerController *)v imageView]);
+    if ([v isKindOfClass:[ViewerController class]]) MRForgetViewer(v);
     if (v == self.sagViewer) {
         [self stopEraser];
         self.sagViewer = nil;
@@ -848,7 +851,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         NSIndexSet *idx = [rois indexesOfObjectsPassingTest:^BOOL(ROI *r, NSUInteger i, BOOL *stop) {
             return [names containsObject:[r name] ?: @""];
         }];
-        MRRemoveFromList(rois, idx);
+        MRRemoveFromListOf(rois, idx, v);
     }
 }
 
@@ -894,7 +897,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 {
     if (!self.armedKind || ![roi isKindOfClass:[ROI class]] || [[roi name] hasPrefix:@"MRPI"]) return;
     ViewerController *v = self.armedViewer;
-    if (!v || ([roi curView] && [roi curView] != [v imageView])) return;
+    if (!v || ![self viewer:v holdsROI:roi pix:NULL]) return;     // (curView is never read: see MRGraveyard)
     long want = [self.armedKind isEqualToString:MRKindSeed] ? t2DPoint : tMesure;
     if ((long)[roi type] != want || [self.watched containsObject:roi]) return;
     [self.watched addObject:roi];
@@ -999,7 +1002,7 @@ static MRPt MRSeedOf(ROI *point)
 {
     for (NSMutableArray *rois in [v roiList:0]) {
         NSUInteger i = [rois indexOfObjectIdenticalTo:roi];
-        if (i != NSNotFound) MRRemoveFromList(rois, [NSIndexSet indexSetWithIndex:i]);
+        if (i != NSNotFound) MRRemoveFromListOf(rois, [NSIndexSet indexSetWithIndex:i], v);
     }
     [v needsDisplayUpdate];
 }
@@ -1101,7 +1104,7 @@ static NSString *MRKeyOf(MRLine l)
         NSIndexSet *idx = [rois indexesOfObjectsPassingTest:^BOOL(ROI *r, NSUInteger i, BOOL *stop) {
             return [[r name] isEqualToString:MRNamePons] || [[r name] isEqualToString:MRNameMidbrain];
         }];
-        MRRemoveFromList(rois, idx);
+        MRRemoveFromListOf(rois, idx, v);
     }
     struct { ROI *seed; NSString *name; RGBColor color; NSString *label; } regions[2] = {
         {ponsSeed, MRNamePons, MRColor(255, 60, 60), @"Pons"}, {midSeed, MRNameMidbrain, MRColor(255, 170, 0), @"Midbrain"}};
@@ -1360,7 +1363,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
             return;
         }
     }
-    MRRemoveFromList(list, old);
+    MRRemoveFromListOf(list, old, self.sagViewer);
     ROI *r = [self brushFromMask:mask pix:pix name:name color:color];
     if (r) [list addObject:r];
 }
@@ -1397,7 +1400,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
             [self setStatus:@"That line is on the midline: draw it on a peduncle (it was removed)."];
             for (NSMutableArray *rois in [v roiList:0]) {
                 NSUInteger i = [rois indexOfObjectIdenticalTo:roi];
-                if (i != NSNotFound) MRRemoveFromList(rois, [NSIndexSet indexSetWithIndex:i]);
+                if (i != NSNotFound) MRRemoveFromListOf(rois, [NSIndexSet indexSetWithIndex:i], v);
             }
             [v needsDisplayUpdate];
             NSBeep();
