@@ -3,8 +3,8 @@
 Guided, semi-automatic measurement of the **Magnetic Resonance Parkinsonism Index (MRPI)** and
 **MRPI 2.0** on a 3D T1-weighted series, for the **IsiX DICOM Viewer** and **Horos**.
 
-The plugin sets up the measurement planes, outlines the pons and midbrain, snaps your calipers to
-the edges, assigns sides and calculates the indices. You place the anatomical landmarks and check
+The plugin sets up the measurement planes, grows the pons and midbrain from your seeds within your lines, snaps your calipers to
+the edges, assigns sides and calculates the indices. You place the lines and seeds and check
 every outline and line.
 
     MRPI     = (pons area / midbrain area) × (MCP width / SCP width)          Quattrone 2008
@@ -16,11 +16,23 @@ every outline and line.
 
 ## Download
 
-Version **1.0** has not been released yet. Build it from source (below). Packages will appear
-here after testing.
+Current version: **1.0**. Click the package for your viewer:
+
+| Viewer | Download | macOS | Mac |
+|---|---|---|---|
+| IsiX DICOM Viewer 6+ (GitHub build) | [**MRPI-IsiX-1.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-IsiX-1.0.zip) | 15 or later | Apple silicon and Intel |
+| Horos 4.0.x (3.3.x untested) | [**MRPI-Horos-1.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-Horos-1.0.zip) | 11 or later | Apple silicon and Intel |
 
 The App Store version of IsiX loads no plugins; use the
 [GitHub build of IsiX](https://github.com/ThalesMMS/IsiX-DICOM-Viewer-macOS/releases).
+
+### Install
+
+1. Quit the viewer.
+2. Unzip the package and double-click **Install MRPI.command**.
+   If macOS says the developer cannot be verified: System Settings › Privacy & Security ›
+   *Open Anyway*, then double-click it again.
+3. Open the viewer. *Plugins › Plugins Manager* should list MRPI as loaded.
 
 ## What it does, step by step
 
