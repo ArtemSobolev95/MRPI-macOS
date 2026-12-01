@@ -44,8 +44,10 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    **never crosses the lines**, which are treated as infinite. Bridges thinner than about 2 mm
    (the superior medullary velum, for example) are cut, holes are filled, and the tectum stays
    out behind the aqueduct. **Moving a line, a seed or the slider grows both regions again**
-   once you release the mouse. Correct small errors with IsiX's brush and eraser; your
-   corrections are kept until the next growing. Clicking a new seed in a region moves that
+   once you release the mouse. Correct small errors with the plugin's **Eraser**: switch it on,
+   choose a radius (1, 2, 3 or 5 mm) and drag over the midsagittal image. It removes pixels from
+   both regions, and **Undo Erase** takes back the last stroke. Erasing is kept until the next
+   growing. Clicking a new seed in a region moves that
    region's seed.
 
    **Tectal plate and mammillary bodies.** At about 1 mm resolution the aqueduct, or the CSF at
@@ -53,6 +55,9 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    include the tectal plate or a mammillary body, which the method excludes. **Raise the
    threshold** until they drop out: the thin partial-volume bridges go first. The slider keeps
    its last value for the next case.
+
+   The lines, seeds, regions and floor line carry **no labels** on the image, to keep it
+   readable. The areas are shown in the panel.
 
    The plugin also fits the **floor of the fourth ventricle** to the back of the
    grown pons (blue line), which sets the plane of the SCP images. Drag it if needed.

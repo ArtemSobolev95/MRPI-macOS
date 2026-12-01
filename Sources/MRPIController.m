@@ -13,6 +13,9 @@
 #endif
 #import "DCMPix.h"
 #import "DCMView.h"
+#if __has_include("DCMView+WindowLevel.h")         // IsiX keeps the coordinate conversions in a category
+#import "DCMView+WindowLevel.h"
+#endif
 #import "ROI.h"
 #import "MyPoint.h"
 #import "Notifications.h"
@@ -36,6 +39,7 @@ static NSString *const MRNameLinePrefix = @"MRPI line ";       // while the 3 li
 static NSString *const MRNameSeedPons = @"MRPI seed pons";
 static NSString *const MRNameSeedMidbrain = @"MRPI seed midbrain";
 static NSString *const MRKeyLevel = @"MRPIGrowLevel";           // threshold, % of the way from CSF to tissue
+static NSString *const MRKeyEraser = @"MRPIEraserRadius";       // mm
 static NSString *const MRNamePons = @"MRPI Pons";
 static NSString *const MRNameMidbrain = @"MRPI Midbrain";
 static NSString *const MRNameFloor = @"MRPI 4V floor";
@@ -130,6 +134,17 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 @property (strong) NSButton *startButton, *snapBox;
 @property (strong) NSSlider *levelSlider;
 @property (strong) NSTextField *levelLabel;
+// Eraser: a local mouse monitor on the sagittal viewer while it is on.
+@property (strong) NSButton *eraserButton;
+@property (strong) NSPopUpButton *eraserPopup;
+@property (strong) id eraserMonitor;
+@property (assign) BOOL stroking;
+@property (assign) NSPoint lastErasePoint;
+@property (assign) CFAbsoluteTime lastEraseRebuild;
+@property (strong) DCMPix *erasePix;
+@property (strong) NSMutableData *ponsMask, *midbrainMask;          // the masks being erased
+@property (strong) NSData *undoPons, *undoMidbrain;                 // before the last stroke
+@property (strong) DCMPix *undoPix;
 @end
 
 @implementation MRPIController
@@ -146,7 +161,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 {
     if ((self = [super init])) {
         [[NSUserDefaults standardUserDefaults] registerDefaults:@{MRKeySnap: @YES, MRKeyMidline: @0, MRKeyLanguage: @0,
-                                                                 MRKeyCutMRPI: @13.55, MRKeyCutMRPI2: @2.18, MRKeyLevel: @50}];
+                                                                 MRKeyCutMRPI: @13.55, MRKeyCutMRPI2: @2.18, MRKeyLevel: @50, MRKeyEraser: @2}];
         self.watched = [NSHashTable weakObjectsHashTable];
         _measures.pons = _measures.midbrain = _measures.mcp = _measures.scp = _measures.v3 = _measures.fh = NAN;
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -267,6 +282,12 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [[self.levelSlider.widthAnchor constraintEqualToConstant:220] setActive:YES];
     self.levelLabel = MRLabel(@"");
     [self updateLevelLabel];
+    self.eraserButton = MRButton(@"Eraser", self, @selector(toggleEraser:));
+    [self.eraserButton setButtonType:NSButtonTypePushOnPushOff];
+    NSInteger radius = [d integerForKey:MRKeyEraser];
+    NSArray *radii = @[@1, @2, @3, @5];
+    self.eraserPopup = MRPopup(@[@"radius 1 mm", @"radius 2 mm", @"radius 3 mm", @"radius 5 mm"],
+                               MAX(0, (NSInteger)[radii indexOfObject:@(radius)]), self, @selector(optionChanged:));
 
     NSStackView *stack = [NSStackView stackViewWithViews:@[
         self.viewerLabel,
@@ -283,6 +304,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         MRRow(@[MRButton(@"Draw 3 Lines", self, @selector(armLines:)),
                 MRButton(@"Place Seeds", self, @selector(armSeeds:))]),
         MRRow(@[self.levelLabel, self.levelSlider]),
+        MRRow(@[self.eraserButton, self.eraserPopup, MRButton(@"Undo Erase", self, @selector(undoErase:))]),
         MRHeading(@"3. Cerebellar peduncles"),
         MRLabel(@"MCP: on a parasagittal image, a line from the upper to the lower border, both sides. "
                 @"SCP: on the oblique coronal images (parallel to the blue floor line), a line from the medial to the "
@@ -343,6 +365,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [d setBool:[self.snapBox state] == NSControlStateValueOn forKey:MRKeySnap];
     [d setInteger:[self.midlinePopup indexOfSelectedItem] forKey:MRKeyMidline];
     [d setInteger:[self.languagePopup indexOfSelectedItem] forKey:MRKeyLanguage];
+    NSArray *radii = @[@1, @2, @3, @5];
+    NSInteger ri = [self.eraserPopup indexOfSelectedItem];
+    if (ri >= 0 && ri < (NSInteger)[radii count]) [d setInteger:[radii[(NSUInteger)ri] integerValue] forKey:MRKeyEraser];
     double c1 = [[[self.cutField stringValue] stringByReplacingOccurrencesOfString:@"," withString:@"."] doubleValue];
     double c2 = [[[self.cut2Field stringValue] stringByReplacingOccurrencesOfString:@"," withString:@"."] doubleValue];
     if (c1 > 0) [d setDouble:c1 forKey:MRKeyCutMRPI];
@@ -353,7 +378,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 - (void)viewerClosed:(NSNotification *)note
 {
     id v = [note object];
-    if (v == self.sagViewer) self.sagViewer = nil;
+    if (v == self.sagViewer) { [self stopEraser]; self.sagViewer = nil; }
     if (v == self.scpViewer) self.scpViewer = nil;
     if (v == self.axViewer) self.axViewer = nil;
     if (v == self.armedViewer) [self disarm:nil];
@@ -364,6 +389,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 - (void)windowWillClose:(NSNotification *)note
 {
     [self disarm:nil];
+    [self stopEraser];
 }
 
 #pragma mark Step 1: volume, midline, sagittal images
@@ -418,6 +444,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     if (!v || [self isOwnViewer:v]) { [self setStatus:@"Open the 3D T1-weighted series and choose Plugins › MRPI from its window."]; NSBeep(); return; }
     if (self.busy) return;
     [self disarm:nil];
+    [self stopEraser];
     NSString *error = [self loadVolumeFrom:v];
     if (error) { [self setStatus:error]; NSBeep(); return; }
     // A new session: close the images of the previous one.
@@ -537,6 +564,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)arm:(NSString *)kind viewer:(ViewerController *)v message:(NSString *)message
 {
+    [self stopEraser];
     self.armedKind = kind;
     self.armedViewer = v;
     [v setROIToolTag:[kind isEqualToString:MRKindSeed] ? t2DPoint : tMesure];
@@ -818,6 +846,7 @@ static MRPt MRSeedOf(ROI *point)
     }
     [line setColor:MRColor(255, 255, 0)];
     [line setThickness:1.5];
+    [line setDisplayTextualData:NO];        // no length label: the lines are limits, not measurements
     if ([lines count] < 2) {
         [line setName:[MRNameLinePrefix stringByAppendingFormat:@"%lu", (unsigned long)[lines count] + 1]];
         [v needsDisplayUpdate];
@@ -885,6 +914,7 @@ static MRPt MRSeedOf(ROI *point)
     [self removeROIsNamed:@[name] fromViewer:v];            // a new click moves the seed
     [point setName:name];
     [point setColor:region == 1 ? MRColor(255, 60, 60) : MRColor(255, 170, 0)];
+    [point setDisplayTextualData:NO];
     ROI *other = nil;
     [self findROINamed:region == 1 ? MRNameSeedMidbrain : MRNameSeedPons inViewer:v roi:&other pix:NULL list:NULL];
     if (other) [self disarm:nil];
@@ -953,7 +983,6 @@ static NSString *MRKeyOf(MRLine l)
     MRLine limits[3] = {upper, lower, top};
     long w = [pix pwidth], h = [pix pheight];
     unsigned char *mask = (unsigned char *)calloc((size_t)(w * h), 1);
-    unsigned char *tex = (unsigned char *)malloc((size_t)(w * h));
     NSMutableArray *messages = [NSMutableArray array];
     [self removeROIsNamed:@[MRNamePons, MRNameMidbrain, MRNameFloor] fromViewer:v];
     struct { ROI *seed; NSString *name; RGBColor color; NSString *label; } regions[2] = {
@@ -964,16 +993,8 @@ static NSString *MRKeyOf(MRLine l)
         double thr = 0;
         long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, NULL, 0, level, mask, &thr, msg, (int)sizeof msg);
         if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %s", regions[i].label, msg]]; continue; }
-        for (long p = 0; p < w * h; p++) tex[p] = mask[p] ? 255 : 0;
-        ROI *r = [[ROI alloc] initWithTexture:tex textWidth:(int)w textHeight:(int)h textName:regions[i].name
-                                    positionX:0 positionY:0 spacingX:[pix pixelSpacingX] spacingY:[pix pixelSpacingY]
-                                  imageOrigin:NSMakePoint([pix originX], [pix originY])];
+        ROI *r = [self brushFromMask:mask pix:pix name:regions[i].name color:regions[i].color];
         if (!r) continue;
-        [r setPix:pix];
-        [r setCurView:[v imageView]];
-        [r setName:regions[i].name];
-        [r setColor:regions[i].color];
-        [r setOpacity:0.45];
         [list addObject:r];
         double area = n * im.sx * im.sy;
         if (i == 0 && (area < 250 || area > 1100)) [messages addObject:[NSString stringWithFormat:@"Pons area %.0f mm² is unusual: check it.", area]];
@@ -984,17 +1005,19 @@ static NSString *MRKeyOf(MRLine l)
                 MRPt f[2] = {fl.a, fl.b};
                 ROI *fr = [self newROI:tMesure pix:pix viewer:v name:MRNameFloor color:MRColor(60, 140, 255)];
                 [fr setPoints:MRPointsArray(f, 2)];
+                [fr setDisplayTextualData:NO];
                 [list addObject:fr];
             }
         }
     }
-    free(mask); free(tex);
+    free(mask);
+    self.undoPons = self.undoMidbrain = nil;       // the regions were replaced: nothing to undo
     [v needsDisplayUpdate];
     NSString *extra = [messages count] ? [[messages componentsJoinedByString:@" "] stringByAppendingString:@" "] : @"";
     if (ponsSeed && midSeed)
         [self setStatus:[NSString stringWithFormat:@"%@Pons (red) and midbrain (orange) grown between the lines at a threshold of %.0f %%. "
                          @"If the midbrain includes the tectal plate or a mammillary body, raise the threshold until they drop out. "
-                         @"Move a line, a seed or the slider to grow them again; correct small errors with the brush and eraser "
+                         @"Move a line, a seed or the slider to grow them again; correct small errors with the Eraser "
                          @"(they are kept until the next growing). The blue line is the floor of the fourth ventricle. Next: “Draw MCP”.",
                          extra, level * 100]];
     else [self setStatus:[NSString stringWithFormat:@"%@Now click a seed in the %@.", extra, ponsSeed ? @"midbrain" : @"pons"]];
@@ -1017,6 +1040,182 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
     NSMutableArray *a = [NSMutableArray arrayWithCapacity:(NSUInteger)n];
     for (int i = 0; i < n; i++) [a addObject:[MyPoint point:NSMakePoint(p[i].x, p[i].y)]];
     return a;
+}
+
+#pragma mark Eraser
+
+// A brush ROI of the mask (w·h bytes, nonzero inside), for this image; nil if the mask is empty.
+- (ROI *)brushFromMask:(const unsigned char *)mask pix:(DCMPix *)pix name:(NSString *)name color:(RGBColor)color
+{
+    long w = [pix pwidth], h = [pix pheight], any = 0;
+    unsigned char *tex = (unsigned char *)malloc((size_t)(w * h));
+    for (long p = 0; p < w * h; p++) { tex[p] = mask[p] ? 255 : 0; any |= mask[p]; }
+    ROI *r = nil;
+    if (any)
+        r = [[ROI alloc] initWithTexture:tex textWidth:(int)w textHeight:(int)h textName:name
+                               positionX:0 positionY:0 spacingX:[pix pixelSpacingX] spacingY:[pix pixelSpacingY]
+                             imageOrigin:NSMakePoint([pix originX], [pix originY])];
+    free(tex);
+    if (!r) return nil;
+    [r setPix:pix];
+    [r setCurView:[self.sagViewer imageView]];
+    [r setName:name];
+    [r setColor:color];
+    [r setOpacity:0.45];
+    [r setDisplayTextualData:NO];          // the areas are in the panel
+    return r;
+}
+
+// The full-image mask of a brush ROI (its texture may cover only part of the image).
+static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
+{
+    unsigned char *t = [r textureBuffer];
+    int tw = [r textureWidth], th = [r textureHeight], ox = [r textureUpLeftCornerX], oy = [r textureUpLeftCornerY];
+    if (!t || tw <= 0 || th <= 0) return;
+    for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++) {
+            if (!t[y * tw + x]) continue;
+            long X = x + ox, Y = y + oy;
+            if (X >= 0 && Y >= 0 && X < w && Y < h) mask[Y * w + X] = 1;
+        }
+}
+
+- (void)toggleEraser:(id)sender
+{
+    if (self.eraserMonitor) { [self stopEraser]; return; }
+    if (![self needSession]) { [self.eraserButton setState:NSControlStateValueOff]; return; }
+    [self disarm:nil];
+    [self.sagViewer setROIToolTag:tWL];                    // no ROI tool under the eraser
+    __weak MRPIController *weakSelf = self;
+    self.eraserMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+                                                               handler:^NSEvent *(NSEvent *e) { return [weakSelf eraserEvent:e]; }];
+    [self.eraserButton setState:NSControlStateValueOn];
+    [[self.sagViewer window] makeKeyAndOrderFront:nil];
+    [self.armedLabel setStringValue:@"Erasing: drag over the pons or midbrain on the midsagittal image to remove pixels. Click “Eraser” again to stop."];
+}
+
+- (void)stopEraser
+{
+    if (self.eraserMonitor) [NSEvent removeMonitor:self.eraserMonitor];
+    self.eraserMonitor = nil;
+    if (self.stroking) [self rebuildErasedROIs];
+    self.stroking = NO;
+    [self.eraserButton setState:NSControlStateValueOff];
+    if ([[self.armedLabel stringValue] hasPrefix:@"Erasing"]) [self.armedLabel setStringValue:@""];
+}
+
+- (NSEvent *)eraserEvent:(NSEvent *)e
+{
+    ViewerController *v = self.sagViewer;
+    DCMView *view = [v imageView];
+    if (!v || !view || [e window] != [view window]) return e;
+    NSPoint vp = [view convertPoint:[e locationInWindow] fromView:nil];
+    if ([e type] == NSEventTypeLeftMouseDown) {
+        if (!NSPointInRect(vp, [view bounds]) || ![self beginStroke]) return e;
+    }
+    if (!self.stroking) return e;
+    NSPoint ip = [view ConvertFromNSView2GL:vp];
+    [self eraseFrom:[e type] == NSEventTypeLeftMouseDown ? ip : self.lastErasePoint to:ip];
+    self.lastErasePoint = ip;
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    if ([e type] == NSEventTypeLeftMouseUp) {
+        self.stroking = NO;
+        [self rebuildErasedROIs];
+    } else if (now - self.lastEraseRebuild > 0.05) {
+        self.lastEraseRebuild = now;
+        [self rebuildErasedROIs];
+    }
+    return nil;   // the viewer does not see the eraser's clicks
+}
+
+// Starts a stroke on the current image, if it holds the grown regions.
+- (BOOL)beginStroke
+{
+    ViewerController *v = self.sagViewer;
+    long cur = [[v imageView] curImage];
+    NSArray *perSlice = [v roiList:0], *pixList = [v pixList:0];
+    if (cur < 0 || cur >= (long)[perSlice count] || cur >= (long)[pixList count]) return NO;
+    DCMPix *pix = [pixList objectAtIndex:(NSUInteger)cur];
+    long w = [pix pwidth], h = [pix pheight];
+    NSMutableData *pons = [NSMutableData dataWithLength:(NSUInteger)(w * h)], *mid = [NSMutableData dataWithLength:(NSUInteger)(w * h)];
+    BOOL found = NO;
+    for (ROI *r in [perSlice objectAtIndex:(NSUInteger)cur]) {
+        if ([r type] != tPlain) continue;
+        if ([[r name] isEqualToString:MRNamePons]) { MRMaskFromBrush(r, [pons mutableBytes], w, h); found = YES; }
+        else if ([[r name] isEqualToString:MRNameMidbrain]) { MRMaskFromBrush(r, [mid mutableBytes], w, h); found = YES; }
+    }
+    if (!found) {
+        [self setStatus:@"Nothing to erase on this image: the eraser works on the grown pons and midbrain of the midsagittal image."];
+        return NO;
+    }
+    self.erasePix = pix;
+    self.ponsMask = pons;
+    self.midbrainMask = mid;
+    self.undoPons = [pons copy];
+    self.undoMidbrain = [mid copy];
+    self.undoPix = pix;
+    self.stroking = YES;
+    self.lastEraseRebuild = 0;
+    return YES;
+}
+
+- (void)eraseFrom:(NSPoint)a to:(NSPoint)b
+{
+    DCMPix *pix = self.erasePix;
+    long w = [pix pwidth], h = [pix pheight];
+    double sx = [pix pixelSpacingX] > 0 ? [pix pixelSpacingX] : 1, sy = [pix pixelSpacingY] > 0 ? [pix pixelSpacingY] : 1;
+    double rmm = (double)MAX(1, [[NSUserDefaults standardUserDefaults] integerForKey:MRKeyEraser]);
+    double len = hypot((b.x - a.x) * sx, (b.y - a.y) * sy);
+    int steps = MAX(1, (int)ceil(len / (0.3 * MIN(sx, sy))));
+    unsigned char *m1 = [self.ponsMask mutableBytes], *m2 = [self.midbrainMask mutableBytes];
+    long rx = (long)ceil(rmm / sx) + 1, ry = (long)ceil(rmm / sy) + 1;
+    for (int i = 0; i <= steps; i++) {
+        double t = (double)i / steps, cx = a.x + (b.x - a.x) * t, cy = a.y + (b.y - a.y) * t;
+        for (long y = (long)floor(cy) - ry; y <= (long)floor(cy) + ry; y++)
+            for (long x = (long)floor(cx) - rx; x <= (long)floor(cx) + rx; x++) {
+                if (x < 0 || y < 0 || x >= w || y >= h) continue;
+                if (hypot((x + 0.5 - cx) * sx, (y + 0.5 - cy) * sy) > rmm) continue;
+                m1[y * w + x] = 0;
+                m2[y * w + x] = 0;
+            }
+    }
+}
+
+// Replaces the pons and midbrain brush ROIs of the erased image with the masks.
+- (void)rebuildErasedROIs
+{
+    [self replaceRegionsOn:self.erasePix pons:[self.ponsMask bytes] midbrain:[self.midbrainMask bytes]];
+}
+
+- (void)replaceRegionsOn:(DCMPix *)pix pons:(const unsigned char *)pons midbrain:(const unsigned char *)mid
+{
+    ViewerController *v = self.sagViewer;
+    if (!v || !pix || !pons || !mid) return;
+    NSUInteger s = [[v pixList:0] indexOfObjectIdenticalTo:pix];
+    NSArray *perSlice = [v roiList:0];
+    if (s == NSNotFound || s >= [perSlice count]) return;
+    NSMutableArray *list = [perSlice objectAtIndex:s];
+    NSIndexSet *old = [list indexesOfObjectsPassingTest:^BOOL(ROI *r, NSUInteger i, BOOL *stop) {
+        return [r type] == tPlain && ([[r name] isEqualToString:MRNamePons] || [[r name] isEqualToString:MRNameMidbrain]);
+    }];
+    MRRemoveFromList(list, old);
+    ROI *a = [self brushFromMask:pons pix:pix name:MRNamePons color:MRColor(255, 60, 60)];
+    ROI *b = [self brushFromMask:mid pix:pix name:MRNameMidbrain color:MRColor(255, 170, 0)];
+    if (a) [list addObject:a];
+    if (b) [list addObject:b];
+    [v needsDisplayUpdate];
+    [self scheduleResults];
+}
+
+- (void)undoErase:(id)sender
+{
+    if (!self.undoPons || !self.undoMidbrain || !self.undoPix || self.stroking) { NSBeep(); return; }
+    self.ponsMask = [self.undoPons mutableCopy];
+    self.midbrainMask = [self.undoMidbrain mutableCopy];
+    self.erasePix = self.undoPix;
+    [self replaceRegionsOn:self.undoPix pons:[self.undoPons bytes] midbrain:[self.undoMidbrain bytes]];
+    self.undoPons = self.undoMidbrain = nil;
+    [self setStatus:@"Last eraser stroke undone."];
 }
 
 #pragma mark Steps 3–4: lines
