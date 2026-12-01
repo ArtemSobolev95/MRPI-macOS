@@ -159,6 +159,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 @property (strong) NSTextField *viewerLabel, *statusLabel, *armedLabel, *resultsField, *cutField, *cut2Field;
 @property (strong) NSPopUpButton *midlinePopup, *languagePopup;
 @property (strong) NSButton *startButton, *snapBox;
+@property (strong) NSMutableDictionary *toolButtons;      // drawing kind → its button, highlighted while active
 @property (strong) NSSlider *levelSlider;
 @property (strong) NSTextField *levelLabel;
 // Eraser: a local mouse monitor on the sagittal viewer while it is on.
@@ -266,6 +267,28 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     return f;
 }
 
+// A button for a drawing tool: shown pressed (and in the accent colour) while the tool is active;
+// clicking it again stops the tool.
+- (NSButton *)toolButton:(NSString *)title kind:(NSString *)kind action:(SEL)action
+{
+    NSButton *b = MRButton(title, self, action);
+    [b setButtonType:NSButtonTypePushOnPushOff];
+    if (!self.toolButtons) self.toolButtons = [NSMutableDictionary dictionary];
+    self.toolButtons[kind] = b;
+    return b;
+}
+
+- (void)updateToolButtons
+{
+    for (NSString *kind in self.toolButtons) {
+        NSButton *b = self.toolButtons[kind];
+        BOOL on = [kind isEqualToString:@"eraser"] ? self.eraserMonitor != nil : [kind isEqualToString:self.armedKind ?: @""];
+        [b setState:on ? NSControlStateValueOn : NSControlStateValueOff];
+        [b setBezelColor:on ? [NSColor controlAccentColor] : nil];
+        [b setContentTintColor:on ? [NSColor whiteColor] : nil];
+    }
+}
+
 - (void)buildPanel
 {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
@@ -309,8 +332,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [[self.levelSlider.widthAnchor constraintEqualToConstant:220] setActive:YES];
     self.levelLabel = MRLabel(@"");
     [self updateLevelLabel];
-    self.eraserButton = MRButton(@"Eraser", self, @selector(toggleEraser:));
-    [self.eraserButton setButtonType:NSButtonTypePushOnPushOff];
+    self.eraserButton = [self toolButton:@"Eraser" kind:@"eraser" action:@selector(toggleEraser:)];
     NSInteger radius = [d integerForKey:MRKeyEraser];
     NSArray *radii = @[@1, @2, @3, @5];
     self.eraserPopup = MRPopup(@[@"radius 1 mm", @"radius 2 mm", @"radius 3 mm", @"radius 5 mm"],
@@ -328,23 +350,23 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
                 @"top of the midbrain tegmentum. Then click a seed in the pons and one in the midbrain: each grows as a "
                 @"brush ROI and never crosses the lines. Moving a line, a seed or the threshold grows them again; "
                 @"touch up with the brush and eraser."),
-        MRRow(@[MRButton(@"Draw 3 Lines", self, @selector(armLines:)),
-                MRButton(@"Place Seeds", self, @selector(armSeeds:))]),
+        MRRow(@[[self toolButton:@"Draw 3 Lines" kind:MRKindLines action:@selector(armLines:)],
+                [self toolButton:@"Place Seeds" kind:MRKindSeed action:@selector(armSeeds:)]]),
         MRRow(@[self.levelLabel, self.levelSlider]),
         MRRow(@[self.eraserButton, self.eraserPopup, MRButton(@"Undo Erase", self, @selector(undoErase:))]),
         MRHeading(@"3. Cerebellar peduncles"),
         MRLabel(@"MCP: on a parasagittal image, a line from the upper to the lower border, both sides. "
                 @"SCP: on the oblique coronal images (parallel to the blue floor line), a line from the medial to the "
                 @"lateral border, 3 consecutive images per side. Sides are assigned automatically."),
-        MRRow(@[MRButton(@"Draw MCP", self, @selector(armMCP:)),
-                MRButton(@"Draw SCP", self, @selector(armSCP:))]),
+        MRRow(@[[self toolButton:@"Draw MCP" kind:MRKindMCP action:@selector(armMCP:)],
+                [self toolButton:@"Draw SCP" kind:MRKindSCP action:@selector(armSCP:)]]),
         MRHeading(@"4. MRPI 2.0 (optional)"),
         MRLabel(@"Draw the AC–PC line on the midsagittal image; axial images parallel to it open. Third ventricle: "
                 @"3 lines across it at the AC–PC level (front, middle, back). Frontal horns: their largest "
                 @"left-to-right width."),
-        MRRow(@[MRButton(@"Draw AC–PC", self, @selector(armACPC:)),
-                MRButton(@"3rd Ventricle", self, @selector(armV3:)),
-                MRButton(@"Frontal Horns", self, @selector(armFH:))]),
+        MRRow(@[[self toolButton:@"Draw AC–PC" kind:MRKindACPC action:@selector(armACPC:)],
+                [self toolButton:@"3rd Ventricle" kind:MRKindV3 action:@selector(armV3:)],
+                [self toolButton:@"Frontal Horns" kind:MRKindFH action:@selector(armFH:)]]),
         MRRow(@[self.snapBox, MRButton(@"Stop Drawing", self, @selector(disarm:))]),
         self.armedLabel,
         self.statusLabel,
@@ -570,7 +592,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         [p setID:k];
         [p setTot:count];
         [p setFrameofReferenceUID:[ref frameofReferenceUID]];
-        [p setImageObjectID:[ref imageObjectID]];
+        // No imageObjectID: the image would be tied to a database image of another size and geometry.
         if ([ref annotationsDictionary]) [p setAnnotationsDictionary:[[ref annotationsDictionary] mutableCopy]];
         [p setSavedWL:[ref wl]];
         [p setSavedWW:[ref ww]];
@@ -587,7 +609,10 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         [host changeImageData:pixList :fileList :data :NO];
         if ([host pixList:0] == pixList) v = host;   // else the series is in use by other windows (MPR…)
     }
-    if (!v) v = [ViewerController newWindow:pixList :fileList :data];
+    if (!v) {
+        v = [ViewerController newWindow:pixList :fileList :data];
+        [v setPostprocessed:YES];      // derived images, as IsiX marks its own resampled series
+    }
     if (v && index >= 0 && index < count) [v setImageIndex:index];
     if (v && title && v != host) [[v window] setTitle:title];   // the viewer may replace it with the series name later
     return v;
@@ -629,6 +654,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [v setROIToolTag:[kind isEqualToString:MRKindSeed] ? t2DPoint : tMesure];
     [[v window] makeKeyAndOrderFront:nil];
     [self.armedLabel setStringValue:message ?: @""];
+    [self updateToolButtons];
 }
 
 - (void)disarm:(id)sender
@@ -636,6 +662,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     self.armedKind = nil;
     self.armedViewer = nil;
     [self.armedLabel setStringValue:@""];
+    [self updateToolButtons];
 }
 
 - (BOOL)needSession
@@ -648,6 +675,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)armLines:(id)sender
 {
+    if (sender && [self.armedKind isEqualToString:MRKindLines]) { [self disarm:nil]; return; }
+    // Whatever happens below (a refusal included), the buttons end up showing the active tool.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (![self needSession]) return;
     // New lines replace the old ones, with everything grown from them.
     [self removeROIsNamed:[self step2Names] fromViewer:self.sagViewer];
@@ -666,6 +696,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)armSeeds:(id)sender
 {
+    if (sender && [self.armedKind isEqualToString:MRKindSeed]) { [self disarm:nil]; return; }
+    // Whatever happens below (a refusal included), the buttons end up showing the active tool.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (![self needSession]) return;
     [self arm:MRKindSeed viewer:self.sagViewer
       message:@"Placing seeds: click inside the pons, then inside the midbrain tegmentum (a new click moves that seed)."];
@@ -673,6 +706,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)armMCP:(id)sender
 {
+    if (sender && [self.armedKind isEqualToString:MRKindMCP]) { [self disarm:nil]; return; }
+    // Whatever happens below (a refusal included), the buttons end up showing the active tool.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (![self needSession]) return;
     long cur = [[self.sagViewer imageView] curImage];
     if (labs(cur - MRSagMiddle) < 8) [self.sagViewer setImageIndex:MRSagMiddle - 16];
@@ -682,6 +718,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)armSCP:(id)sender
 {
+    if (sender && [self.armedKind isEqualToString:MRKindSCP]) { [self disarm:nil]; return; }
+    // Whatever happens below (a refusal included), the buttons end up showing the active tool.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (![self needSession]) return;
     if (!self.scpViewer) {
         ROI *floor = nil; DCMPix *pix = nil;
@@ -716,6 +755,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)armACPC:(id)sender
 {
+    if (sender && [self.armedKind isEqualToString:MRKindACPC]) { [self disarm:nil]; return; }
+    // Whatever happens below (a refusal included), the buttons end up showing the active tool.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (![self needSession]) return;
     long cur = [[self.sagViewer imageView] curImage];
     if (labs(cur - MRSagMiddle) > 3) [self.sagViewer setImageIndex:MRSagMiddle];
@@ -756,6 +798,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)armV3:(id)sender
 {
+    if (sender && [self.armedKind isEqualToString:MRKindV3]) { [self disarm:nil]; return; }
+    // Whatever happens below (a refusal included), the buttons end up showing the active tool.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (![self needSession] || ![self ensureAxial]) return;
     [self.axViewer setImageIndex:MRAxZero];
     [self arm:MRKindV3 viewer:self.axViewer
@@ -764,6 +809,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)armFH:(id)sender
 {
+    if (sender && [self.armedKind isEqualToString:MRKindFH]) { [self disarm:nil]; return; }
+    // Whatever happens below (a refusal included), the buttons end up showing the active tool.
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (![self needSession] || ![self ensureAxial]) return;
     long cur = [[self.axViewer imageView] curImage];
     if (cur <= MRAxZero + 3) [self.axViewer setImageIndex:MRAxZero + 18];
@@ -1177,14 +1225,15 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
 
 - (void)toggleEraser:(id)sender
 {
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
     if (self.eraserMonitor) { [self stopEraser]; return; }
-    if (![self needSession]) { [self.eraserButton setState:NSControlStateValueOff]; return; }
+    if (![self needSession]) { [self updateToolButtons]; return; }
     [self disarm:nil];
     [self.sagViewer setROIToolTag:tWL];                    // no ROI tool under the eraser
     __weak MRPIController *weakSelf = self;
     self.eraserMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
                                                                handler:^NSEvent *(NSEvent *e) { return [weakSelf eraserEvent:e]; }];
-    [self.eraserButton setState:NSControlStateValueOn];
+    [self updateToolButtons];
     [[self.sagViewer window] makeKeyAndOrderFront:nil];
     [self.armedLabel setStringValue:@"Erasing: drag over the pons or midbrain on the midsagittal image to remove pixels. Click “Eraser” again to stop."];
 }
@@ -1195,7 +1244,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     self.eraserMonitor = nil;
     if (self.stroking) [self rebuildErasedROIs];
     self.stroking = NO;
-    [self.eraserButton setState:NSControlStateValueOff];
+    [self updateToolButtons];
     if ([[self.armedLabel stringValue] hasPrefix:@"Erasing"]) [self.armedLabel setStringValue:@""];
 }
 
@@ -1398,8 +1447,10 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
 {
     NSMutableDictionary *sums = [NSMutableDictionary dictionary], *counts = [NSMutableDictionary dictionary];
     double pons = NAN, midbrain = NAN, fh = NAN;
+    NSArray *displayed = [ViewerController getDisplayed2DViewers];
     for (ViewerController *v in @[self.sagViewer ?: [NSNull null], self.scpViewer ?: [NSNull null], self.axViewer ?: [NSNull null]]) {
-        if (![v isKindOfClass:[ViewerController class]]) continue;
+        // A viewer that is closing is left alone: its ROIs are being freed.
+        if (![v isKindOfClass:[ViewerController class]] || ![displayed containsObject:v]) continue;
         for (NSArray *rois in [v roiList:0])
             for (ROI *r in rois) {
                 NSString *name = [r name];
