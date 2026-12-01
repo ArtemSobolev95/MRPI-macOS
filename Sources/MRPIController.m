@@ -98,7 +98,9 @@ static void MRRemoveFromList(NSMutableArray *rois, NSIndexSet *idx)
     if (![idx count]) return;
     NSArray *removed = [rois objectsAtIndexes:idx];
     [rois removeObjectsAtIndexes:idx];
-    dispatch_async(dispatch_get_main_queue(), ^{ (void)[removed count]; });
+    // Kept for a few seconds: IsiX may still hold an unowned pointer to a removed ROI (the one
+    // under the mouse, the last one selected) until its next redraw or mouse event.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ (void)[removed count]; });
 }
 
 static NSString *MRFormat(double v, int decimals, BOOL comma)
@@ -984,7 +986,15 @@ static NSString *MRKeyOf(MRLine l)
     long w = [pix pwidth], h = [pix pheight];
     unsigned char *mask = (unsigned char *)calloc((size_t)(w * h), 1);
     NSMutableArray *messages = [NSMutableArray array];
-    [self removeROIsNamed:@[MRNamePons, MRNameMidbrain, MRNameFloor] fromViewer:v];
+    [self removeROIsNamed:@[MRNameFloor] fromViewer:v];
+    // Regions on other images (an earlier midsagittal choice) go; those on this image are updated.
+    for (NSMutableArray *rois in [v roiList:0]) {
+        if (rois == list) continue;
+        NSIndexSet *idx = [rois indexesOfObjectsPassingTest:^BOOL(ROI *r, NSUInteger i, BOOL *stop) {
+            return [[r name] isEqualToString:MRNamePons] || [[r name] isEqualToString:MRNameMidbrain];
+        }];
+        MRRemoveFromList(rois, idx);
+    }
     struct { ROI *seed; NSString *name; RGBColor color; NSString *label; } regions[2] = {
         {ponsSeed, MRNamePons, MRColor(255, 60, 60), @"Pons"}, {midSeed, MRNameMidbrain, MRColor(255, 170, 0), @"Midbrain"}};
     for (int i = 0; i < 2; i++) {
@@ -992,10 +1002,9 @@ static NSString *MRKeyOf(MRLine l)
         char msg[200] = "";
         double thr = 0;
         long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, NULL, 0, level, mask, &thr, msg, (int)sizeof msg);
+        if (n <= 0) memset(mask, 0, (size_t)(w * h));             // removes the old region
+        [self putMask:mask named:regions[i].name color:regions[i].color pix:pix list:list];
         if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %s", regions[i].label, msg]]; continue; }
-        ROI *r = [self brushFromMask:mask pix:pix name:regions[i].name color:regions[i].color];
-        if (!r) continue;
-        [list addObject:r];
         double area = n * im.sx * im.sy;
         if (i == 0 && (area < 250 || area > 1100)) [messages addObject:[NSString stringWithFormat:@"Pons area %.0f mm² is unusual: check it.", area]];
         if (i == 1 && (area < 40 || area > 300)) [messages addObject:[NSString stringWithFormat:@"Midbrain area %.0f mm² is unusual: check it and the top line.", area]];
@@ -1043,6 +1052,32 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
 }
 
 #pragma mark Eraser
+
+// Puts a full-image mask into an existing brush ROI without replacing the ROI object, if every
+// pixel of the mask lies inside the ROI's texture box (always true after erasing). The texture
+// keeps its size and position; the viewer frees the old one. NO if it does not fit or is empty.
+static BOOL MRUpdateBrushInPlace(ROI *r, const unsigned char *mask, long w, long h)
+{
+    int tw = [r textureWidth], th = [r textureHeight], ox = [r textureUpLeftCornerX], oy = [r textureUpLeftCornerY];
+    if (!r || [r type] != tPlain || tw <= 0 || th <= 0 || ![r textureBuffer]) return NO;
+    long any = 0;
+    for (long p = 0; p < w * h; p++) {
+        if (!mask[p]) continue;
+        long x = p % w, y = p / w;
+        if (x < ox || y < oy || x >= ox + tw || y >= oy + th) return NO;
+        any = 1;
+    }
+    if (!any) return NO;
+    unsigned char *t = (unsigned char *)malloc((size_t)tw * (size_t)th);
+    if (!t) return NO;
+    for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++) {
+            long X = x + ox, Y = y + oy;
+            t[y * tw + x] = (X < w && Y < h && mask[Y * w + X]) ? 255 : 0;
+        }
+    [r setTexture:t width:tw height:th];   // takes ownership of t
+    return YES;
+}
 
 // A brush ROI of the mask (w·h bytes, nonzero inside), for this image; nil if the mask is empty.
 - (ROI *)brushFromMask:(const unsigned char *)mask pix:(DCMPix *)pix name:(NSString *)name color:(RGBColor)color
@@ -1195,16 +1230,30 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     NSArray *perSlice = [v roiList:0];
     if (s == NSNotFound || s >= [perSlice count]) return;
     NSMutableArray *list = [perSlice objectAtIndex:s];
-    NSIndexSet *old = [list indexesOfObjectsPassingTest:^BOOL(ROI *r, NSUInteger i, BOOL *stop) {
-        return [r type] == tPlain && ([[r name] isEqualToString:MRNamePons] || [[r name] isEqualToString:MRNameMidbrain]);
-    }];
-    MRRemoveFromList(list, old);
-    ROI *a = [self brushFromMask:pons pix:pix name:MRNamePons color:MRColor(255, 60, 60)];
-    ROI *b = [self brushFromMask:mid pix:pix name:MRNameMidbrain color:MRColor(255, 170, 0)];
-    if (a) [list addObject:a];
-    if (b) [list addObject:b];
+    [self putMask:pons named:MRNamePons color:MRColor(255, 60, 60) pix:pix list:list];
+    [self putMask:mid named:MRNameMidbrain color:MRColor(255, 170, 0) pix:pix list:list];
     [v needsDisplayUpdate];
     [self scheduleResults];
+}
+
+// The region's brush ROI on this image shows the mask: updated in place when possible (no ROI is
+// removed under the mouse), else replaced; removed when the mask is empty.
+- (void)putMask:(const unsigned char *)mask named:(NSString *)name color:(RGBColor)color pix:(DCMPix *)pix list:(NSMutableArray *)list
+{
+    long w = [pix pwidth], h = [pix pheight];
+    NSIndexSet *old = [list indexesOfObjectsPassingTest:^BOOL(ROI *r, NSUInteger i, BOOL *stop) {
+        return [[r name] isEqualToString:name] && ([r type] == tPlain || [r type] == tCPolygon);
+    }];
+    if ([old count] == 1) {
+        ROI *r = [list objectAtIndex:[old firstIndex]];
+        if (MRUpdateBrushInPlace(r, mask, w, h)) {
+            [[NSNotificationCenter defaultCenter] postNotificationName:OsirixROIChangeNotification object:r userInfo:nil];
+            return;
+        }
+    }
+    MRRemoveFromList(list, old);
+    ROI *r = [self brushFromMask:mask pix:pix name:name color:color];
+    if (r) [list addObject:r];
 }
 
 - (void)undoErase:(id)sender
