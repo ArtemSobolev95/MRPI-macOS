@@ -28,8 +28,10 @@ Open a **3D T1-weighted series** (MPRAGE, BRAVO, TFE…, slices ≤ 1.5 mm, any 
 plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel opens.
 
 1. **Planes: click "Start: Sagittal Images".** The plugin finds the midsagittal plane from the
-   head's left–right symmetry (tilts up to ±15°). It then opens a new series of 61 sagittal images
-   aligned to that plane, 1 mm apart, on its middle image. If the head is straight in a sagittal
+   head's left–right symmetry (tilts up to ±15°). It then replaces the images **in the same window** with 61 sagittal
+   images aligned to that plane, 1 mm apart, and shows the middle one. To see the original series
+   again, open it from the database. If the series is also open in another window, such as MPR,
+   the sagittal images open in a new window instead. If the head is straight in a sagittal
    acquisition, you can choose *Midline: the current sagittal image* instead.
 2. **Pons and midbrain: 3 lines, 2 seeds.** On the midsagittal image, draw 3 lines across the
    brainstem with the line tool (already selected), in any order:
@@ -104,7 +106,8 @@ over about 80 years of age, and in normal-pressure hydrocephalus MRPI 2.0 overla
 
 ### Notes and limits
 
-- The generated sagittal, oblique coronal and axial images are **in-memory series**: they are
+- The sagittal images replace the series in its own window; the oblique coronal and axial images
+  open in new windows, so that the sagittal images stay visible. All of them are **in-memory series**: they are
   not saved in the database. Closing them loses the ROIs drawn on them, but the last copied
   result stays in the JSON record. For the SCP or axial images to be rebuilt (after you move the
   floor line, for example), close their window and click the button again.

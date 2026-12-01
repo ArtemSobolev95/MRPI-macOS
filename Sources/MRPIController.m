@@ -13,6 +13,9 @@
 #endif
 #import "DCMPix.h"
 #import "DCMView.h"
+#if __has_include("ViewerController+RetrieveAndView.h")   // IsiX: -changeImageData::::
+#import "ViewerController+RetrieveAndView.h"
+#endif
 #if __has_include("DCMView+WindowLevel.h")         // IsiX keeps the coordinate conversions in a category
 #import "DCMView+WindowLevel.h"
 #endif
@@ -93,14 +96,35 @@ static MRPt MRPtOf(MyPoint *p) { NSPoint q = [p point]; MRPt r = {q.x, q.y}; ret
 // Removes ROIs from a slice's list without freeing them during the removal (IsiX frees an ROI as
 // soon as the list lets go of it, and its notification makes the viewer walk the list that is
 // still being changed). They are released on the next pass of the run loop.
+// Removed ROIs waiting to be released (main thread only).
+static NSMutableArray *MRGraveyard(void)
+{
+    static NSMutableArray *g = nil;
+    if (!g) g = [NSMutableArray array];
+    return g;
+}
+
 static void MRRemoveFromList(NSMutableArray *rois, NSIndexSet *idx)
 {
     if (![idx count]) return;
     NSArray *removed = [rois objectsAtIndexes:idx];
+    [MRGraveyard() addObjectsFromArray:removed];
     [rois removeObjectsAtIndexes:idx];
     // Kept for a few seconds: IsiX may still hold an unowned pointer to a removed ROI (the one
     // under the mouse, the last one selected) until its next redraw or mouse event.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ (void)[removed count]; });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        for (ROI *r in removed) {
+            NSUInteger i = [MRGraveyard() indexOfObjectIdenticalTo:r];
+            if (i != NSNotFound) [MRGraveyard() removeObjectAtIndex:i];
+        }
+    });
+}
+
+// A viewer is closing: removed ROIs that still point to its image view must not reach it later.
+static void MRForgetView(DCMView *view)
+{
+    if (!view) return;
+    for (ROI *r in MRGraveyard()) if ([r curView] == view) [r setCurView:nil];
 }
 
 static NSString *MRFormat(double v, int decimals, BOOL comma)
@@ -119,6 +143,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
     MRMeasures _measures;
 }
 @property (strong) ViewerController *candidate;          // the viewer the panel was opened on
+@property (strong) ViewerController *target;             // the viewer whose series becomes the sagittal images
 @property (strong) ViewerController *sagViewer, *scpViewer, *axViewer;
 @property (strong) NSMutableData *volumeData;            // copy of the source series (float)
 @property (strong) DCMPix *refPix;                       // a source image, for the new images' metadata
@@ -380,11 +405,19 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 - (void)viewerClosed:(NSNotification *)note
 {
     id v = [note object];
-    if (v == self.sagViewer) { [self stopEraser]; self.sagViewer = nil; }
+    if ([v isKindOfClass:[ViewerController class]]) MRForgetView([(ViewerController *)v imageView]);
+    if (v == self.sagViewer) {
+        [self stopEraser];
+        self.sagViewer = nil;
+        self.erasePix = self.undoPix = nil;
+        self.ponsMask = self.midbrainMask = nil;
+        self.undoPons = self.undoMidbrain = nil;
+    }
     if (v == self.scpViewer) self.scpViewer = nil;
     if (v == self.axViewer) self.axViewer = nil;
     if (v == self.armedViewer) [self disarm:nil];
     if (v == self.candidate) self.candidate = nil;
+    if (v == self.target) self.target = nil;
     if (self.hasSession) [self scheduleResults];
 }
 
@@ -443,15 +476,20 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 - (void)start:(id)sender
 {
     ViewerController *v = self.candidate ?: [ViewerController frontMostDisplayed2DViewer];
-    if (!v || [self isOwnViewer:v]) { [self setStatus:@"Open the 3D T1-weighted series and choose Plugins › MRPI from its window."]; NSBeep(); return; }
+    // Started again in the window that already shows the sagittal images: its volume is reused.
+    BOOL reuse = v && v == self.sagViewer && self.volumeData;
+    if (!v || ([self isOwnViewer:v] && !reuse)) { [self setStatus:@"Open the 3D T1-weighted series and choose Plugins › MRPI from its window."]; NSBeep(); return; }
     if (self.busy) return;
     [self disarm:nil];
     [self stopEraser];
-    NSString *error = [self loadVolumeFrom:v];
-    if (error) { [self setStatus:error]; NSBeep(); return; }
-    // A new session: close the images of the previous one.
+    if (!reuse) {
+        NSString *error = [self loadVolumeFrom:v];
+        if (error) { [self setStatus:error]; NSBeep(); return; }
+    }
+    self.target = v;
+    // A new session: close the other images of the previous one.
     for (ViewerController *old in @[self.sagViewer ?: [NSNull null], self.scpViewer ?: [NSNull null], self.axViewer ?: [NSNull null]])
-        if ([old isKindOfClass:[ViewerController class]]) [[old window] performClose:nil];
+        if ([old isKindOfClass:[ViewerController class]] && old != v) [[old window] performClose:nil];
     self.sagViewer = self.scpViewer = self.axViewer = nil;
     self.hasSession = NO;
     _measures.pons = _measures.midbrain = _measures.mcp = _measures.scp = _measures.v3 = _measures.fh = NAN;
@@ -494,6 +532,13 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 // generated images, not saved in the database). nil on failure.
 - (ViewerController *)openStack:(MRPlane)plane step:(MRVec)step count:(long)count show:(long)index title:(NSString *)title
 {
+    return [self openStack:plane step:step count:count show:index title:title inPlaceOf:nil];
+}
+
+// inPlace: show the images in this viewer instead of a new window, when it can.
+- (ViewerController *)openStack:(MRPlane)plane step:(MRVec)step count:(long)count show:(long)index title:(NSString *)title
+                      inPlaceOf:(ViewerController *)inPlace
+{
     long size = plane.w * plane.h;
     float *vol = (float *)malloc(sizeof(float) * (size_t)(size * count));
     if (!vol) return nil;
@@ -533,9 +578,18 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         [fileList addObject:[srcFiles objectAtIndex:MIN((NSUInteger)k, [srcFiles count] - 1)]];
     }
     NSData *data = [[NSData alloc] initWithBytesNoCopy:vol length:sizeof(float) * (size_t)(size * count) freeWhenDone:YES];
-    ViewerController *v = [ViewerController newWindow:pixList :fileList :data];
+    ViewerController *v = nil;
+    ViewerController *host = inPlace;
+    if (host && [[ViewerController getDisplayed2DViewers] containsObject:host] && [host maxMovieIndex] <= 1) {
+        // As IsiX's own Resample does: the viewer is marked post-processed, then shows the new images.
+        [[host imageView] stopROIEditingForce:YES];
+        [host setPostprocessed:YES];
+        [host changeImageData:pixList :fileList :data :NO];
+        if ([host pixList:0] == pixList) v = host;   // else the series is in use by other windows (MPR…)
+    }
+    if (!v) v = [ViewerController newWindow:pixList :fileList :data];
     if (v && index >= 0 && index < count) [v setImageIndex:index];
-    if (v && title) [[v window] setTitle:title];   // the viewer may replace it with the series name later
+    if (v && title && v != host) [[v window] setTitle:title];   // the viewer may replace it with the series name later
     return v;
 }
 
@@ -551,14 +605,17 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     sp = MAX(0.5, MIN(1.0, sp));
     MRPlane plane = MRPlaneCentred(c, row, col, 200.0, sp);
     plane.origin = MRSub(plane.origin, MRScale(_mid.n, (double)MRSagMiddle));
-    ViewerController *v = [self openStack:plane step:_mid.n count:MRSagCount show:MRSagMiddle title:@"MRPI — sagittal (midline)"];
+    ViewerController *v = [self openStack:plane step:_mid.n count:MRSagCount show:MRSagMiddle title:@"MRPI — sagittal (midline)"
+                                inPlaceOf:self.target];
     if (!v) { [self setStatus:@"IsiX did not open the sagittal images."]; NSBeep(); return; }
     self.sagViewer = v;
     self.hasSession = YES;
     NSString *how = isfinite(_mid.score) ? [NSString stringWithFormat:@"Midline found (symmetry %.2f).", _mid.score] : @"Midline: the image you showed.";
-    [self setStatus:[NSString stringWithFormat:@"%@ A new series of %ld sagittal images 1 mm apart has opened on its middle image, "
-                     @"the midsagittal plane. If a neighbouring image shows the aqueduct better, scroll to it; then draw the two borders.",
-                     how, MRSagCount]];
+    BOOL here = v == self.target;
+    [self setStatus:[NSString stringWithFormat:@"%@ %@ %ld sagittal images 1 mm apart, on the middle one: the midsagittal plane. "
+                     @"If a neighbouring image shows the aqueduct better, scroll to it; then draw the 3 lines.%@",
+                     how, here ? @"This window now shows" : @"A new window shows", MRSagCount,
+                     here ? @" (To see the original series again, open it from the database.)" : @""]];
     [self armLines:nil];
 }
 
@@ -799,9 +856,12 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 - (void)poll:(ROI *)roi kind:(NSString *)kind viewer:(ViewerController *)v tries:(int)tries
 {
     __weak ROI *weakROI = roi;
+    __weak ViewerController *weakViewer = v;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         ROI *r = weakROI;
+        ViewerController *v = weakViewer;
         if (!r || ![self.watched containsObject:r]) return;
+        if (!v || ![[ViewerController getDisplayed2DViewers] containsObject:v]) { [self.watched removeObject:r]; return; }
         DCMPix *pix = nil;
         if (![self viewer:v holdsROI:r pix:&pix] || !pix) { [self.watched removeObject:r]; return; }
         BOOL drawing = [r ROImode] == ROI_drawing || [NSEvent pressedMouseButtons] != 0;
