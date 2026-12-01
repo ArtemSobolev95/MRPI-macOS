@@ -110,7 +110,8 @@ static void testMidsagittal(void)
 }
 
 // Midsagittal phantom, coordinates in mm (x posterior, y inferior).
-static int gStalk = 0;   // above the tegmentum: 1 = a 4 mm stalk instead of the wide diencephalon
+static int gStalk = 0;
+static int gLeaky = 0;   // tissue bridges across the aqueduct and to a mammillary body   // above the tegmentum: 1 = a 4 mm stalk instead of the wide diencephalon
 
 static int inside(double x, double y)
 {
@@ -120,6 +121,9 @@ static int inside(double x, double y)
     if (!gStalk && x >= 55 && x <= 95 && y >= 50 && y < 74) return 1;   // diencephalon, wider, above it
     if (gStalk && x >= 72 && x <= 76 && y >= 50 && y < 74) return 1;    // or a thin stalk
     if (x >= 87 && x <= 93 && y >= 75 && y <= 87) return 1;       // tectum, behind a 3 mm aqueduct
+    if (gLeaky && x >= 84 && x <= 87 && y >= 78 && y <= 81) return 1;   // aqueduct bridged (partial volume)
+    if (gLeaky) { double ex = (x - 62) / 3.5, ey = (y - 76) / 3.5; if (ex * ex + ey * ey <= 1) return 1; }   // mammillary body
+    if (gLeaky && x >= 64 && x <= 68 && y >= 75 && y <= 78) return 1;   // its neck to the tegmentum
     if (x >= 70 && x <= 82 && y >= 113 && y <= 140) return 1;     // medulla
     double cx = (x - 112) / 18, cy = (y - 105) / 22;
     if (cx * cx + cy * cy <= 1) return 1;                         // cerebellum, 3 mm behind the pons
@@ -168,7 +172,7 @@ static void testBrainstem(double angleDeg)
     MRLine limits[3] = {upper, lower, top};
     char msg[200];
     double thr;
-    long n = MRGrowLimited(&im, ponsSeed, limits, 3, 0.5, mask, &thr, msg, sizeof msg);
+    long n = MRGrowLimited(&im, ponsSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
     double ponsArea = n * sp * sp, ponsTrue = M_PI * 14 * 13;
     CHECK(fabs(ponsArea - ponsTrue) / ponsTrue < 0.05, "pons grown between the lines: %.0f mm² ≈ %.0f (cerebellum and velum excluded)", ponsArea, ponsTrue);
     MRLine fl;
@@ -183,22 +187,40 @@ static void testBrainstem(double angleDeg)
     CHECK(fabs(MRPolygonArea(pts, np) - n) < 1e-6, "mask outline matches its pixel count");
     free(pts);
 
-    n = MRGrowLimited(&im, midSeed, limits, 3, 0.5, mask, &thr, msg, sizeof msg);
+    n = MRGrowLimited(&im, midSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
     double midArea = n * sp * sp, midTrue = 16.0 * 13;
-    CHECK(fabs(midArea - midTrue) / midTrue < 0.10, "midbrain grown below the top line: %.0f mm² ≈ %.0f (tectum excluded)", midArea, midTrue);
+    if (!gLeaky) CHECK(fabs(midArea - midTrue) / midTrue < 0.10, "midbrain grown below the top line: %.0f mm² ≈ %.0f (tectum excluded)", midArea, midTrue);
 
     // Without the top line the midbrain leaks into the diencephalon: the lines do the limiting.
-    n = MRGrowLimited(&im, midSeed, limits, 2, 0.5, mask, &thr, msg, sizeof msg);
+    n = MRGrowLimited(&im, midSeed, limits, 2, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
     CHECK(n * sp * sp > 1.5 * midTrue, "without the top line the midbrain would leak (%.0f mm²)", n * sp * sp);
 
     // A higher threshold shrinks the region (partial-volume border pixels drop out).
-    long nLow = MRGrowLimited(&im, ponsSeed, limits, 3, 0.3, mask, &thr, msg, sizeof msg);
-    long nHigh = MRGrowLimited(&im, ponsSeed, limits, 3, 0.8, mask, &thr, msg, sizeof msg);
+    long nLow = MRGrowLimited(&im, ponsSeed, limits, 3, NULL, 0, 0.3, mask, &thr, msg, sizeof msg);
+    long nHigh = MRGrowLimited(&im, ponsSeed, limits, 3, NULL, 0, 0.8, mask, &thr, msg, sizeof msg);
     CHECK(nHigh < nLow, "threshold slider: %ld px at 30 %% > %ld px at 80 %%", nLow, nHigh);
+
+    // Leaks into the tectum and a mammillary body, and the cut lines that stop them.
+    if (gLeaky) {
+        n = MRGrowLimited(&im, midSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
+        CHECK(n * sp * sp > midTrue * 1.3, "leaky midbrain without cut lines: %.0f mm² (includes tectum and mammillary body)", n * sp * sp);
+        double c[4][2] = {{85.5, 75}, {85.5, 88}, {66.5, 73}, {66.5, 80}};   // along the aqueduct; behind the mammillary body
+        MRLine cuts[2];
+        for (int i = 0; i < 2; i++) {
+            double ax, ay, bx, by;
+            rot(c[2 * i][0], c[2 * i][1], &ax, &ay); rot(c[2 * i + 1][0], c[2 * i + 1][1], &bx, &by);
+            cuts[i].a.x = ax / sp; cuts[i].a.y = ay / sp; cuts[i].b.x = bx / sp; cuts[i].b.y = by / sp;
+        }
+        n = MRGrowLimited(&im, midSeed, limits, 3, cuts, 2, 0.5, mask, &thr, msg, sizeof msg);
+        // The true tegmentum now spans x 68–84 minus what the cuts take at its edges.
+        CHECK(fabs(n * sp * sp - midTrue) / midTrue < 0.15, "with 2 cut lines: %.0f mm² ≈ %.0f", n * sp * sp, midTrue);
+        long np2 = MRGrowLimited(&im, ponsSeed, limits, 3, cuts, 2, 0.5, mask, &thr, msg, sizeof msg);
+        CHECK(fabs(np2 * sp * sp - ponsTrue) / ponsTrue < 0.05, "cut lines leave the pons alone: %.0f mm²", np2 * sp * sp);
+    }
 
     // A seed in CSF is refused.
     MRPt csfSeed = {P[0].x - 6 / sp, P[0].y + 6 / sp};
-    n = MRGrowLimited(&im, csfSeed, limits, 3, 0.5, mask, &thr, msg, sizeof msg);
+    n = MRGrowLimited(&im, csfSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
     CHECK(n == 0 && strlen(msg) > 0, "seed in CSF refused: %s", msg);
     free(mask);
     free(img);
@@ -253,6 +275,9 @@ int main(void)
     testBrainstem(0);
     testBrainstem(20);
     testBrainstem(-15);
+    gLeaky = 1;
+    testBrainstem(0);
+    testBrainstem(12);
     testMidsagittal();
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

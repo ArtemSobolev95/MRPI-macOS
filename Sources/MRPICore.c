@@ -459,8 +459,25 @@ static double MRSide(MRLine l, MRMM p, const MRImage *im)
     return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
-long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimits, double level,
-                   unsigned char *mask, double *thresholdOut, char *message, int messageSize)
+// Marks the pixels a segment passes through, and their 4-neighbours (a wall 2–3 pixels thick that
+// neither the 4-connected growing nor the dilation after it can step across).
+static void MRRasterWall(MRLine l, long w, long h, unsigned char *blocked)
+{
+    double dx = l.b.x - l.a.x, dy = l.b.y - l.a.y, len = hypot(dx, dy);
+    int steps = (int)ceil(len * 4) + 1;
+    for (int i = 0; i <= steps; i++) {
+        double t = (double)i / steps;
+        long x = (long)floor(l.a.x + dx * t), y = (long)floor(l.a.y + dy * t);
+        static const int ox[5] = {0, 1, -1, 0, 0}, oy[5] = {0, 0, 0, 1, -1};
+        for (int k = 0; k < 5; k++) {
+            long xx = x + ox[k], yy = y + oy[k];
+            if (xx >= 0 && yy >= 0 && xx < w && yy < h) blocked[yy * w + xx] = 1;
+        }
+    }
+}
+
+long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimits, const MRLine *walls, int nWalls,
+                   double level, unsigned char *mask, double *thresholdOut, char *message, int messageSize)
 {
     long w = im->w, h = im->h, n = w * h;
     if (message && messageSize > 0) message[0] = 0;
@@ -503,10 +520,11 @@ long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimi
     float thr = (float)(csf + level * (tissue - csf));
     if (thresholdOut) *thresholdOut = thr;
 
-    unsigned char *allowed = (unsigned char *)calloc((size_t)n, 1);
+    unsigned char *allowed = (unsigned char *)calloc((size_t)n, 1), *blocked = (unsigned char *)calloc((size_t)n, 1);
+    for (int k = 0; k < nWalls; k++) MRRasterWall(walls[k], w, h, blocked);
     for (long p = 0; p < n; p++) {
         MRMM q = {(p % w + 0.5) * im->sx, (p / w + 0.5) * im->sy};
-        if (im->img[p] < thr || hypot(q.x - sd.x, q.y - sd.y) > 45.0) continue;
+        if (blocked[p] || im->img[p] < thr || hypot(q.x - sd.x, q.y - sd.y) > 45.0) continue;
         int ok = 1;
         for (int k = 0; k < nLimits && ok; k++) if (MRSide(limits[k], q, im) * side[k] < 0) ok = 0;
         allowed[p] = (unsigned char)ok;
@@ -516,7 +534,9 @@ long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimi
     if (r < 1) r = 1;
     if (r > 4) r = 4;
     long cnt = MRGrowRegion(allowed, w, h, cx, cy, r, mask);
-    free(allowed);
+    // Hole filling may close over a wall's pixels inside the region: they stay out.
+    for (long p = 0; p < n; p++) if (blocked[p] && mask[p]) { mask[p] = 0; cnt--; }
+    free(allowed); free(blocked);
     if (cnt == 0 && message) snprintf(message, (size_t)messageSize, "Nothing grew from the seed: click on brighter brainstem tissue, or lower the threshold.");
     return cnt;
 }
