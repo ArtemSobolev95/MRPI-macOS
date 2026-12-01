@@ -1,0 +1,52 @@
+MRPI for Horos — version @VERSION@
+==============================
+
+Guided, semi-automatic Magnetic Resonance Parkinsonism Index (MRPI) and MRPI 2.0 on a 3D
+T1-weighted series. The plugin finds the midsagittal plane, outlines the pons and midbrain,
+builds the oblique coronal (SCP) and axial (AC-PC) images, snaps your lines to the edges,
+assigns sides and calculates the indices. You place the landmarks and check every outline.
+
+  MRPI     = (pons area / midbrain area) x (MCP width / SCP width)
+  MRPI 2.0 = MRPI x (third ventricle width / frontal horn width)
+
+A measurement aid, not a diagnosis: check every outline and line before reporting.
+
+
+REQUIREMENTS
+------------
+- macOS 11 (Big Sur) or later, Apple silicon or Intel.
+- Horos 4.0.x (or 3.3.x, Intel).
+
+
+INSTALL
+-------
+1. Quit Horos.
+2. Double-click "Install MRPI.command". If macOS blocks it: System Settings >
+   Privacy & Security > "Open Anyway", then double-click it again.
+3. Open Horos. Plugins > Plugins Manager should list MRPI as loaded.
+
+To remove it: delete ~/Library/Application Support/Horos/Plugins/MRPI.osirixplugin
+
+
+HOW TO USE
+----------
+Open a 3D T1-weighted series (slices <= 1.5 mm), then Plugins > ROI Tools >
+MRPI (Parkinsonism Index). In the panel:
+
+1. "Start: Sagittal Images": a new series of sagittal images aligned to the midline opens on
+   the midsagittal image.
+2. Click 4 points (open polygon, double-click the 4th): 1 superior pontine notch, 2 inferior
+   edge of the quadrigeminal plate, 3 inferior pontine notch, 4 top of the midbrain tegmentum.
+   The pons (red) and midbrain tegmentum (orange) are outlined; correct them by dragging, or
+   move the green points and click "Outline Again". The blue line is the floor of the fourth
+   ventricle.
+3. "Draw MCP": a line across each middle cerebellar peduncle (upper to lower border) on a
+   parasagittal image. "Draw SCP": oblique coronal images parallel to the floor of the fourth
+   ventricle open; measure each superior cerebellar peduncle (medial to lateral border) on 3
+   consecutive images, starting where the inferior colliculi and the SCPs separate.
+4. MRPI 2.0: "Draw AC-PC" on the midsagittal image; axial images open. "3rd Ventricle": 3 lines
+   at the AC-PC level. "Frontal Horns": their largest left-to-right width.
+
+Results update as you edit. "Copy Report" copies a sentence (Russian or English). Cut-offs
+(default MRPI >= 13.55, Quattrone 2008; MRPI 2.0 >= 2.18, Quattrone 2018) can be changed in
+the panel. Each copied result is kept in ~/Library/Application Support/MRPI/.
