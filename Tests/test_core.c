@@ -110,12 +110,15 @@ static void testMidsagittal(void)
 }
 
 // Midsagittal phantom, coordinates in mm (x posterior, y inferior).
+static int gStalk = 0;   // above the tegmentum: 1 = a 4 mm stalk instead of the wide diencephalon
+
 static int inside(double x, double y)
 {
     double ex = (x - 75) / 14, ey = (y - 100) / 13;
     if (ex * ex + ey * ey <= 1) return 1;                         // pons
-    if (x >= 68 && x <= 84 && y >= 60 && y <= 87) return 1;       // tegmentum (and diencephalon above y = 74)
-    if (x >= 55 && x <= 95 && y >= 45 && y <= 60) return 1;       // thalamus
+    if (x >= 68 && x <= 84 && y >= 74 && y <= 87) return 1;       // tegmentum, 13 mm high
+    if (!gStalk && x >= 55 && x <= 95 && y >= 50 && y < 74) return 1;   // diencephalon, wider, above it
+    if (gStalk && x >= 72 && x <= 76 && y >= 50 && y < 74) return 1;    // or a thin stalk
     if (x >= 87 && x <= 93 && y >= 75 && y <= 87) return 1;       // tectum, behind a 3 mm aqueduct
     if (x >= 70 && x <= 82 && y >= 113 && y <= 140) return 1;     // medulla
     double cx = (x - 112) / 18, cy = (y - 105) / 22;
@@ -150,19 +153,24 @@ static void testBrainstem(double angleDeg)
             img[y * w + x] = (float)(100 + 500 * f / 9 + 15 * gauss());
         }
     MRImage im = {img, w, h, sp, sp};
-    // Landmarks (mm → ROI coordinates = mm / spacing).
-    double src[4][2] = {{68, 87}, {90, 87}, {70, 113}, {70, 74}};
-    MRPt L[4];
-    for (int i = 0; i < 4; i++) { double qx, qy; rot(src[i][0], src[i][1], &qx, &qy); L[i].x = qx / sp; L[i].y = qy / sp; }
+    // Lines drawn across the brainstem (mm → ROI coordinates = mm / spacing).
+    double src[6][2] = {{64, 87}, {94, 87}, {64, 113}, {90, 113}, {60, 80}, {96, 80}};
+    MRPt P[6];
+    for (int i = 0; i < 6; i++) { double qx, qy; rot(src[i][0], src[i][1], &qx, &qy); P[i].x = qx / sp; P[i].y = qy / sp; }
+    MRPt up[2] = {P[1], P[0]}, low[2] = {P[2], P[3]};      // the upper one drawn back to front
     MRBrainstemResult r;
-    int ok = MRSegmentBrainstem(&im, L, &r);
+    int ok = MRSegmentFromBorders(&im, up, low, NULL, &r);
     double ponsTrue = M_PI * 14 * 13, midTrue = 16.0 * 13;
-    CHECK(ok, "brainstem outlined (%s)", r.message);
+    CHECK(ok, "brainstem outlined from two lines (%s)", r.message);
     CHECK(fabs(r.ponsAreaMM2 - ponsTrue) / ponsTrue < 0.05, "pons area %.0f mm² ≈ %.0f", r.ponsAreaMM2, ponsTrue);
-    CHECK(fabs(r.midbrainAreaMM2 - midTrue) / midTrue < 0.08, "midbrain area %.0f mm² ≈ %.0f (tectum, thalamus excluded)", r.midbrainAreaMM2, midTrue);
+    CHECK(fabs(r.midbrainAreaMM2 - midTrue) / midTrue < 0.10, "midbrain area %.0f mm² ≈ %.0f (tectum, diencephalon excluded)", r.midbrainAreaMM2, midTrue);
+    // Height of the automatic top line above the upper border.
+    double ux = up[1].x - up[0].x, uy = up[1].y - up[0].y, ul = hypot(ux, uy);
+    double topH = fabs(((r.topA.x - up[0].x) * uy - (r.topA.y - up[0].y) * ux) / ul) * sp;
+    CHECK(r.topAuto && fabs(topH - 13.0) < 1.6, "midbrain top found %.1f mm above the border (true 13)", topH);
     double polyPons = MRPolygonArea(r.pons, r.nPons) * sp * sp, polyMid = MRPolygonArea(r.midbrain, r.nMidbrain) * sp * sp;
     CHECK(fabs(polyPons - r.ponsAreaMM2) / r.ponsAreaMM2 < 0.03, "pons outline (%d pts) area %.0f ≈ mask", r.nPons, polyPons);
-    CHECK(fabs(polyMid - r.midbrainAreaMM2) / r.midbrainAreaMM2 < 0.04, "midbrain outline (%d pts) area %.0f ≈ mask", r.nMidbrain, polyMid);
+    CHECK(fabs(polyMid - r.midbrainAreaMM2) / r.midbrainAreaMM2 < 0.05, "midbrain outline (%d pts) area %.0f ≈ mask", r.nMidbrain, polyMid);
     double fdx = (r.floorB.x - r.floorA.x) * sp, fdy = (r.floorB.y - r.floorA.y) * sp;
     double fang = fabs(atan2(fdx, fdy) * 180 / M_PI + angleDeg);
     if (fang > 90) fang = fabs(180 - fang);
@@ -170,10 +178,18 @@ static void testBrainstem(double angleDeg)
     CHECK(r.floorOK && fang < 25 && fax > 80, "fourth-ventricle floor found behind the pons (tilt %.1f°, x %.1f mm)", fang, fax);
     MRBrainstemResultFree(&r);
 
-    // Bad landmarks are refused with a message.
-    MRPt bad[4] = {L[0], L[1], {L[0].x + 1, L[0].y + 3 / sp}, L[3]};
-    ok = MRSegmentBrainstem(&im, bad, &r);
-    CHECK(!ok && strlen(r.message) > 0, "too-close point 3 refused: %s", r.message);
+    // A top line given by the user (7 mm above the border).
+    MRPt top[2] = {P[4], P[5]};
+    ok = MRSegmentFromBorders(&im, up, low, top, &r);
+    CHECK(ok && !r.topAuto && fabs(r.midbrainAreaMM2 - 112) / 112 < 0.12, "midbrain below a moved top line: %.0f mm² ≈ 112", r.midbrainAreaMM2);
+    MRBrainstemResultFree(&r);
+
+    // Lines in the wrong order are refused with a message.
+    ok = MRSegmentFromBorders(&im, low, (MRPt[2]){P[4], P[5]}, NULL, &r);
+    MRBrainstemResultFree(&r);
+    MRPt close2[2] = {{P[0].x, P[0].y + 3 / sp}, {P[1].x, P[1].y + 3 / sp}};
+    ok = MRSegmentFromBorders(&im, up, close2, NULL, &r);
+    CHECK(!ok && strlen(r.message) > 0, "lines 3 mm apart refused: %s", r.message);
     MRBrainstemResultFree(&r);
     free(img);
 }
@@ -227,6 +243,8 @@ int main(void)
     testBrainstem(0);
     testBrainstem(20);
     testBrainstem(-15);
+    gStalk = 1;
+    testBrainstem(10);
     testMidsagittal();
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

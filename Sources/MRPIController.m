@@ -20,7 +20,7 @@
 #pragma mark - Names
 
 // What the user is asked to draw next.
-static NSString *const MRKindPoints = @"points";
+static NSString *const MRKindBorder = @"border";
 static NSString *const MRKindMCP = @"MCP";
 static NSString *const MRKindSCP = @"SCP";
 static NSString *const MRKindACPC = @"AC-PC";
@@ -28,10 +28,11 @@ static NSString *const MRKindV3 = @"3V";
 static NSString *const MRKindFH = @"FH";
 
 // The plugin's ROIs, by name. Lines drawn by the user are renamed to these when finished.
-static NSString *const MRNamePoints = @"MRPI points";
+static NSString *const MRNameUpper = @"MRPI pons–midbrain";
+static NSString *const MRNameLower = @"MRPI pons–medulla";
+static NSString *const MRNameTop = @"MRPI midbrain top";
 static NSString *const MRNamePons = @"MRPI Pons";
 static NSString *const MRNameMidbrain = @"MRPI Midbrain";
-static NSString *const MRNameBoundary = @"MRPI boundary";
 static NSString *const MRNameFloor = @"MRPI 4V floor";
 static NSString *const MRNameACPC = @"MRPI AC-PC";
 static NSString *const MRNameMCPPrefix = @"MRPI MCP";      // + " R" / " L"
@@ -111,7 +112,8 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 @property (strong) NSMutableData *volumeData;            // copy of the source series (float)
 @property (strong) DCMPix *refPix;                       // a source image, for the new images' metadata
 @property (strong) NSArray *refFiles;                    // the source's files (database objects)
-@property (assign) BOOL hasSession, busy, resultsPending;
+@property (assign) BOOL hasSession, busy, resultsPending, regrowPending, topCustom;
+@property (copy) NSString *lastBorders, *lastTop;        // the lines the outlines were grown from
 @property (copy) NSString *frameOfReference, *studyUID, *patientLine;
 @property (copy) NSString *armedKind;
 @property (strong) ViewerController *armedViewer;
@@ -260,11 +262,12 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
                 @"aligned to the midline; the middle image is the midsagittal plane."),
         MRRow(@[self.midlinePopup, self.startButton]),
         MRHeading(@"2. Pons and midbrain (midsagittal image)"),
-        MRLabel(@"Click 4 points, double-click the last: 1 superior pontine notch, 2 inferior edge of the "
-                @"quadrigeminal plate, 3 inferior pontine notch, 4 top of the midbrain tegmentum. The outlines "
-                @"appear; drag their points to correct them."),
-        MRRow(@[MRButton(@"Place 4 Points", self, @selector(armPoints:)),
-                MRButton(@"Outline Again", self, @selector(outlineAgain:))]),
+        MRLabel(@"Draw 2 lines across the brainstem: first between midbrain and pons (superior pontine notch to "
+                @"the inferior edge of the quadrigeminal plate), then between pons and medulla (through the inferior "
+                @"pontine notch). The pons and midbrain grow by themselves and follow the lines when you move them; "
+                @"the dashed top of the midbrain is found automatically and can be moved too."),
+        MRRow(@[MRButton(@"Draw Borders", self, @selector(armBorders:)),
+                MRButton(@"Grow Again", self, @selector(growAgain:))]),
         MRHeading(@"3. Cerebellar peduncles"),
         MRLabel(@"MCP: on a parasagittal image, a line from the upper to the lower border, both sides. "
                 @"SCP: on the oblique coronal images (parallel to the blue floor line), a line from the medial to the "
@@ -510,9 +513,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     self.hasSession = YES;
     NSString *how = isfinite(_mid.score) ? [NSString stringWithFormat:@"Midline found (symmetry %.2f).", _mid.score] : @"Midline: the image you showed.";
     [self setStatus:[NSString stringWithFormat:@"%@ A new series of %ld sagittal images 1 mm apart has opened on its middle image, "
-                     @"the midsagittal plane. If a neighbouring image shows the aqueduct better, scroll to it; then click the 4 points.",
+                     @"the midsagittal plane. If a neighbouring image shows the aqueduct better, scroll to it; then draw the two borders.",
                      how, MRSagCount]];
-    [self armPoints:nil];
+    [self armBorders:nil];
 }
 
 #pragma mark Drawing: arming and finishing ROIs
@@ -521,7 +524,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 {
     self.armedKind = kind;
     self.armedViewer = v;
-    [v setROIToolTag:[kind isEqualToString:MRKindPoints] ? tOPolygon : tMesure];
+    [v setROIToolTag:tMesure];
     [[v window] makeKeyAndOrderFront:nil];
     [self.armedLabel setStringValue:message ?: @""];
 }
@@ -541,11 +544,17 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     return NO;
 }
 
-- (void)armPoints:(id)sender
+- (void)armBorders:(id)sender
 {
     if (![self needSession]) return;
-    [self arm:MRKindPoints viewer:self.sagViewer
-      message:@"Drawing: the 4 points on the midsagittal image (double-click the 4th)."];
+    // New borders replace the old ones.
+    [self removeROIsNamed:@[MRNameUpper, MRNameLower, MRNameTop, MRNamePons, MRNameMidbrain, MRNameFloor] fromViewer:self.sagViewer];
+    self.topCustom = NO;
+    self.lastBorders = self.lastTop = nil;
+    [self.sagViewer needsDisplayUpdate];
+    [self scheduleResults];
+    [self arm:MRKindBorder viewer:self.sagViewer
+      message:@"Drawing: line 1 between midbrain and pons, then line 2 between pons and medulla, across the brainstem."];
 }
 
 - (void)armMCP:(id)sender
@@ -705,7 +714,10 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     ROI *roi = [note object];
     if (![roi isKindOfClass:[ROI class]]) return;
     [self considerROI:roi];
-    if (self.hasSession && [[roi name] hasPrefix:@"MRPI"]) [self scheduleResults];
+    if (!self.hasSession) return;
+    NSString *name = [roi name];
+    if ([name isEqualToString:MRNameUpper] || [name isEqualToString:MRNameLower] || [name isEqualToString:MRNameTop]) [self scheduleRegrow];
+    if ([name hasPrefix:@"MRPI"]) [self scheduleResults];
 }
 
 - (void)roiRemoved:(NSNotification *)note
@@ -720,8 +732,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     if (!self.armedKind || ![roi isKindOfClass:[ROI class]] || [[roi name] hasPrefix:@"MRPI"]) return;
     ViewerController *v = self.armedViewer;
     if (!v || ([roi curView] && [roi curView] != [v imageView])) return;
-    long want = [self.armedKind isEqualToString:MRKindPoints] ? tOPolygon : tMesure;
-    if ((long)[roi type] != want || [self.watched containsObject:roi]) return;
+    if ((long)[roi type] != tMesure || [self.watched containsObject:roi]) return;
     [self.watched addObject:roi];
     [self poll:roi kind:self.armedKind viewer:v tries:0];
 }
@@ -736,13 +747,10 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         if (![self viewer:v holdsROI:r pix:&pix] || !pix) { [self.watched removeObject:r]; return; }
         BOOL drawing = [r ROImode] == ROI_drawing || [NSEvent pressedMouseButtons] != 0;
         BOOL ready = NO;
-        if (!drawing) {
-            if ([kind isEqualToString:MRKindPoints]) ready = [[r points] count] >= 4;
-            else ready = [[r points] count] >= 2 && [r MesureLength:NULL] * 10.0 >= 0.5;
-        }
+        if (!drawing) ready = [[r points] count] >= 2 && [r MesureLength:NULL] * 10.0 >= 0.5;
         if (ready) {
             [self.watched removeObject:r];
-            if ([kind isEqualToString:MRKindPoints]) [self adoptPoints:r pix:pix];
+            if ([kind isEqualToString:MRKindBorder]) [self adoptBorder:r pix:pix];
             else [self finishLine:r kind:kind pix:pix viewer:v];
         } else if (tries < 3000) {
             [self poll:r kind:kind viewer:v tries:tries + 1];
@@ -754,23 +762,66 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 #pragma mark Step 2: pons and midbrain
 
-- (void)adoptPoints:(ROI *)poly pix:(DCMPix *)pix
+// The first border drawn is the pons–midbrain line, the second the pons–medulla line (swapped if
+// they were drawn the other way round).
+- (void)adoptBorder:(ROI *)line pix:(DCMPix *)pix
 {
-    [self removeROIsNamed:@[MRNamePoints] fromViewer:self.sagViewer];   // earlier points, elsewhere
-    // removeROIsNamed: only removes ROIs with that name: this polygon is not named yet.
-    [poly setName:MRNamePoints];
-    [poly setColor:MRColor(0, 255, 0)];
+    ViewerController *v = self.sagViewer;
+    ROI *upper = nil; DCMPix *upPix = nil;
+    [self findROINamed:MRNameUpper inViewer:v roi:&upper pix:&upPix list:NULL];
+    [line setColor:MRColor(255, 255, 0)];
+    if (!upper || upPix != pix) {
+        [self removeROIsNamed:@[MRNameUpper, MRNameLower] fromViewer:v];
+        [line setName:MRNameUpper];
+        [v needsDisplayUpdate];
+        [self.armedLabel setStringValue:@"Drawing: now line 2, between pons and medulla (through the inferior pontine notch)."];
+        return;
+    }
+    [self removeROIsNamed:@[MRNameLower] fromViewer:v];
+    MRPlane pl = MRPlaneOfPix(pix);
+    double zu = MRPlaneTo3D(&pl, [self midOf:upper]).z, zl = MRPlaneTo3D(&pl, [self midOf:line]).z;
+    if (zl > zu) { [upper setName:MRNameLower]; [line setName:MRNameUpper]; }   // drawn bottom first
+    else [line setName:MRNameLower];
     [self disarm:nil];
-    [self outlineFromPoints:poly pix:pix];
+    [self growFromBorders:YES];
 }
 
-- (void)outlineAgain:(id)sender
+- (MRPt)midOf:(ROI *)line
+{
+    MRPt a = MRPtOf([[line points] objectAtIndex:0]), b = MRPtOf([[line points] lastObject]);
+    MRPt m = {(a.x + b.x) / 2, (a.y + b.y) / 2};
+    return m;
+}
+
+static NSString *MRKeyOfLine(ROI *line)
+{
+    if (!line || [[line points] count] < 2) return @"-";
+    NSPoint a = [[[line points] objectAtIndex:0] point], b = [[[line points] lastObject] point];
+    return [NSString stringWithFormat:@"%.2f,%.2f,%.2f,%.2f", a.x, a.y, b.x, b.y];
+}
+
+- (void)growAgain:(id)sender
 {
     if (![self needSession]) return;
-    ROI *poly = nil; DCMPix *pix = nil;
-    [self findROINamed:MRNamePoints inViewer:self.sagViewer roi:&poly pix:&pix list:NULL];
-    if (!poly) { [self setStatus:@"No points yet: click “Place 4 Points”."]; NSBeep(); return; }
-    [self outlineFromPoints:poly pix:pix];
+    self.lastBorders = nil;
+    [self growFromBorders:YES];
+}
+
+// A border or the top line moved: grow again once the mouse is released.
+- (void)scheduleRegrow
+{
+    if (self.regrowPending) return;
+    self.regrowPending = YES;
+    [self waitForMouseUpThenRegrow];
+}
+
+- (void)waitForMouseUpThenRegrow
+{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        if ([NSEvent pressedMouseButtons] != 0) { [self waitForMouseUpThenRegrow]; return; }
+        self.regrowPending = NO;
+        [self growFromBorders:NO];
+    });
 }
 
 - (ROI *)newROI:(long)type pix:(DCMPix *)pix viewer:(ViewerController *)v name:(NSString *)name color:(RGBColor)color
@@ -790,29 +841,40 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
     return a;
 }
 
-- (void)outlineFromPoints:(ROI *)poly pix:(DCMPix *)pix
+// Grows the pons and the midbrain from the two borders (and the top line, if the user moved it).
+// force: even if no line changed since the last time.
+- (void)growFromBorders:(BOOL)force
 {
     ViewerController *v = self.sagViewer;
+    if (!v) return;
+    ROI *upper = nil, *lower = nil, *top = nil;
+    DCMPix *pix = nil, *lowPix = nil, *topPix = nil;
     NSMutableArray *list = nil;
-    NSArray *perSlice = [v roiList:0];
-    for (NSMutableArray *rois in perSlice) if ([rois indexOfObjectIdenticalTo:poly] != NSNotFound) { list = rois; break; }
-    if (!list || !pix || ![pix fImage]) return;
+    [self findROINamed:MRNameUpper inViewer:v roi:&upper pix:&pix list:&list];
+    [self findROINamed:MRNameLower inViewer:v roi:&lower pix:&lowPix list:NULL];
+    [self findROINamed:MRNameTop inViewer:v roi:&top pix:&topPix list:NULL];
+    if (!upper || !lower || [[upper points] count] < 2 || [[lower points] count] < 2) return;
+    if (lowPix != pix) { [self setStatus:@"Both borders must be on the same (midsagittal) image: draw them again."]; NSBeep(); return; }
+    if (!pix || ![pix fImage]) return;
 
-    // The clicked points; a point less than 1.5 mm from the previous one (a double-click) is dropped.
-    NSMutableArray *pts = [NSMutableArray array];
-    for (MyPoint *p in [poly points]) {
-        NSPoint q = [p point], last = [[pts lastObject] pointValue];
-        if ([pts count] && hypot((q.x - last.x) * [pix pixelSpacingX], (q.y - last.y) * [pix pixelSpacingY]) < 1.5) continue;
-        [pts addObject:[NSValue valueWithPoint:q]];
-    }
-    if ([pts count] < 4) { [self setStatus:@"4 points are needed: 1 superior pontine notch, 2 inferior edge of the quadrigeminal plate, 3 inferior pontine notch, 4 top of the midbrain tegmentum."]; NSBeep(); return; }
-    MRPt L[MRLandmarkCount];
-    for (int i = 0; i < MRLandmarkCount; i++) { NSPoint q = [pts[i] pointValue]; L[i].x = q.x; L[i].y = q.y; }
+    NSString *borders = [MRKeyOfLine(upper) stringByAppendingFormat:@"|%@", MRKeyOfLine(lower)];
+    NSString *topKey = MRKeyOfLine(top);
+    BOOL bordersMoved = ![borders isEqualToString:self.lastBorders ?: @""];
+    BOOL topMoved = top && topPix == pix && self.lastTop && ![topKey isEqualToString:self.lastTop];
+    if (!force && !bordersMoved && !topMoved) return;
+    if (topMoved) self.topCustom = YES;
 
     MRImage im = MRImageOfPix(pix);
+    MRPt up[2] = {MRPtOf([[upper points] objectAtIndex:0]), MRPtOf([[upper points] lastObject])};
+    MRPt low[2] = {MRPtOf([[lower points] objectAtIndex:0]), MRPtOf([[lower points] lastObject])};
+    MRPt topPts[2];
+    BOOL useTop = self.topCustom && top && topPix == pix && [[top points] count] >= 2;
+    if (useTop) { topPts[0] = MRPtOf([[top points] objectAtIndex:0]); topPts[1] = MRPtOf([[top points] lastObject]); }
     MRBrainstemResult res;
-    int ok = MRSegmentBrainstem(&im, L, &res);
-    [self removeROIsNamed:@[MRNamePons, MRNameMidbrain, MRNameBoundary, MRNameFloor] fromViewer:v];
+    int ok = MRSegmentFromBorders(&im, up, low, useTop ? topPts : NULL, &res);
+
+    [self removeROIsNamed:useTop ? @[MRNamePons, MRNameMidbrain, MRNameFloor] : @[MRNamePons, MRNameMidbrain, MRNameFloor, MRNameTop]
+               fromViewer:v];
     if (res.nPons > 2) {
         ROI *r = [self newROI:tCPolygon pix:pix viewer:v name:MRNamePons color:MRColor(255, 60, 60)];
         [r setPoints:MRPointsArray(res.pons, res.nPons)];
@@ -823,15 +885,13 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
         [r setPoints:MRPointsArray(res.midbrain, res.nMidbrain)];
         [list addObject:r];
     }
-    if (res.upperA.x != 0 || res.upperA.y != 0) {
-        MRPt lines[3][2] = {{res.upperA, res.upperB}, {res.lowerA, res.lowerB}, {res.topA, res.topB}};
-        for (int i = 0; i < 3; i++) {
-            ROI *r = [self newROI:tOPolygon pix:pix viewer:v name:MRNameBoundary color:MRColor(255, 255, 0)];
-            [r setPoints:MRPointsArray(lines[i], 2)];
-            [r setThickness:1.0];
-            [r setLocked:YES];
-            [list addObject:r];
-        }
+    if (!useTop && (res.topA.x != 0 || res.topA.y != 0)) {
+        MRPt t[2] = {res.topA, res.topB};
+        ROI *r = [self newROI:tMesure pix:pix viewer:v name:MRNameTop color:MRColor(255, 255, 160)];
+        [r setPoints:MRPointsArray(t, 2)];
+        [r setThickness:1.0];
+        [list addObject:r];
+        top = r;
     }
     if (res.floorOK) {
         MRPt f[2] = {res.floorA, res.floorB};
@@ -839,13 +899,16 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
         [r setPoints:MRPointsArray(f, 2)];
         [list addObject:r];
     }
+    self.lastBorders = borders;
+    self.lastTop = MRKeyOfLine(top);
     NSString *msg = [NSString stringWithUTF8String:res.message] ?: @"";
     MRBrainstemResultFree(&res);
     [v needsDisplayUpdate];
-    if (ok) [self setStatus:[NSString stringWithFormat:@"Pons (red) and midbrain tegmentum (orange) outlined between the yellow lines. %@"
-                             @"Check them: drag outline points, or move the green points and click “Outline Again”. "
-                             @"The blue line is the floor of the fourth ventricle for the SCP images. Next: “Draw MCP”.", msg]];
-    else { [self setStatus:[NSString stringWithFormat:@"%@ Move the green points and click “Outline Again”, or draw the outlines yourself with the closed polygon tool and name them “MRPI Pons” and “MRPI Midbrain”.", msg]]; NSBeep(); }
+    if (ok) [self setStatus:[NSString stringWithFormat:@"Pons (red) and midbrain tegmentum (orange) grown from the yellow borders%@. %@"
+                             @"Move any yellow line and they grow again; drag outline points for small corrections. "
+                             @"The blue line is the floor of the fourth ventricle (for the SCP images). Next: “Draw MCP”.",
+                             useTop ? @" and your top line" : @"; the top of the midbrain was found automatically", msg]];
+    else { [self setStatus:[NSString stringWithFormat:@"%@ Move the lines, or draw the outlines yourself with the closed polygon tool and name them “MRPI Pons” and “MRPI Midbrain”.", msg]]; NSBeep(); }
     [self scheduleResults];
 }
 

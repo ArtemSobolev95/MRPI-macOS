@@ -97,33 +97,31 @@ typedef struct {
 
 float MRImageSample(const MRImage *im, MRPt p);   // bilinear at an ROI-coordinate point
 
-/// Landmarks on a midsagittal image, in this order:
-enum {
-    MRLandmarkSuperiorPontineNotch = 0,   // P1
-    MRLandmarkQuadrigeminalPlate,         // P2: inferior edge of the quadrigeminal plate
-    MRLandmarkInferiorPontineNotch,       // P3
-    MRLandmarkMidbrainTop,                // P4: upper limit of the midbrain tegmentum
-    MRLandmarkCount
-};
-
 typedef struct {
     MRPt *pons, *midbrain;          // closed outlines (malloc'ed), ROI coordinates
     int nPons, nMidbrain;
     double ponsAreaMM2, midbrainAreaMM2;    // areas of the masks
-    MRPt upperA, upperB;            // pons–midbrain line through P1 and P2, drawn across the brainstem
-    MRPt lowerA, lowerB;            // its parallel through P3
-    MRPt topA, topB;                // its parallel through P4
+    MRPt upperA, upperB;            // pons–midbrain border (as given)
+    MRPt lowerA, lowerB;            // pons–medulla border (as given)
+    MRPt topA, topB;                // upper limit of the midbrain tegmentum (found, or as given)
+    int topAuto;                    // 1: the top line was found by the plugin
     MRPt floorA, floorB;            // floor of the fourth ventricle (posterior border of the pons)
     int floorOK;
     double threshold;
     char message[256];              // why it failed, or a warning
 } MRBrainstemResult;
 
-/// Outlines the pons (between the line P1–P2 and its parallel through P3) and the midbrain
-/// tegmentum (between the line P1–P2 and its parallel through P4) by region growing on tissue
-/// brighter than the halfway level between CSF and brainstem. Returns 1 when both were found
-/// (the result may still carry a warning in `message`); free with MRBrainstemResultFree.
-int MRSegmentBrainstem(const MRImage *im, const MRPt landmarks[MRLandmarkCount], MRBrainstemResult *res);
+/// Outlines the pons (between the two borders) and the midbrain tegmentum (above the upper
+/// border) on a midsagittal T1-weighted image by region growing from seeds the function finds,
+/// on tissue brighter than the halfway level between CSF and brainstem; bridges thinner than
+/// about 2 mm are cut. upper: the pons–midbrain border (superior pontine notch to the inferior
+/// edge of the quadrigeminal plate); lower: the pons–medulla border (through the inferior
+/// pontine notch). top: the upper limit of the midbrain, or NULL to find it (where the tissue
+/// band above the tegmentum stops, narrows or widens, 6–22 mm above the upper border).
+/// Returns 1 when both were outlined (the result may carry a warning in `message`); free with
+/// MRBrainstemResultFree.
+int MRSegmentFromBorders(const MRImage *im, const MRPt upper[2], const MRPt lower[2], const MRPt *top,
+                         MRBrainstemResult *res);
 void MRBrainstemResultFree(MRBrainstemResult *res);
 
 /// Moves each end of the line a–b to the strongest edge within ±windowMM along the line.

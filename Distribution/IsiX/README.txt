@@ -37,11 +37,12 @@ MRPI (Parkinsonism Index). In the panel:
 
 1. "Start: Sagittal Images": a new series of sagittal images aligned to the midline opens on
    the midsagittal image.
-2. Click 4 points (open polygon, double-click the 4th): 1 superior pontine notch, 2 inferior
-   edge of the quadrigeminal plate, 3 inferior pontine notch, 4 top of the midbrain tegmentum.
-   The pons (red) and midbrain tegmentum (orange) are outlined; correct them by dragging, or
-   move the green points and click "Outline Again". The blue line is the floor of the fourth
-   ventricle.
+2. Draw 2 lines across the brainstem on the midsagittal image: first between midbrain and pons
+   (superior pontine notch to the inferior edge of the quadrigeminal plate), then between pons
+   and medulla (through the inferior pontine notch). The pons (red) and midbrain tegmentum
+   (orange) grow by themselves; the top of the midbrain (dashed) is found automatically. Move
+   any line and they grow again when you release the mouse. The blue line is the floor of the
+   fourth ventricle.
 3. "Draw MCP": a line across each middle cerebellar peduncle (upper to lower border) on a
    parasagittal image. "Draw SCP": oblique coronal images parallel to the floor of the fourth
    ventricle open; measure each superior cerebellar peduncle (medial to lateral border) on 3

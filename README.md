@@ -31,21 +31,24 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    head's left–right symmetry (tilts up to ±15°). It then opens a new series of 61 sagittal images
    aligned to that plane, 1 mm apart, on its middle image. If the head is straight in a sagittal
    acquisition, you can choose *Midline: the current sagittal image* instead.
-2. **Pons and midbrain.** On the midsagittal image, click 4 points with the open-polygon tool and
-   double-click the 4th:
-   1. superior pontine notch
-   2. inferior edge of the quadrigeminal plate
-   3. inferior pontine notch
-   4. top of the midbrain tegmentum (where it meets the diencephalon)
+2. **Pons and midbrain: draw two lines.** On the midsagittal image, draw two lines across the
+   brainstem (the line tool is already selected):
+   1. between **midbrain and pons**: superior pontine notch to the inferior edge of the
+      quadrigeminal plate;
+   2. between **pons and medulla**: through the inferior pontine notch (by the method, parallel to
+      the first).
 
-   The plugin draws the pons–midbrain line (through points 1 and 2) and its parallels through
-   points 3 and 4 (yellow). It outlines the **pons** (red) between the lower two lines and the
-   **midbrain tegmentum** (orange) above them, tectum excluded. To outline, it grows a region of
-   tissue brighter than the halfway level between CSF and brainstem, and cuts bridges thinner
-   than about 2 mm (the superior medullary velum, for example). Drag outline points to correct
-   them, or move the green points and click **Outline Again**. The plugin also proposes the
-   **floor of the fourth ventricle** (blue line), which sets the plane of the SCP images. Drag it
-   if needed.
+   That's all. The plugin places the seeds itself and grows the **pons** (red) between the lines,
+   and the **midbrain tegmentum** (orange) above the first line, tectum excluded. It grows tissue
+   brighter than the halfway level between CSF and brainstem, and cuts bridges thinner than about
+   2 mm (the superior medullary velum, for example). The **top of the midbrain** (dashed yellow)
+   is found automatically: it is where the tissue band above the tegmentum stops at CSF, narrows
+   to a stalk, or widens into the diencephalon (6–22 mm above the first line).
+   **Move any of the three lines and both regions grow again** as soon as you release the mouse.
+   Once you move the top line, it stays where you put it. Drag outline points for small
+   corrections; **Grow Again** redoes the outlines from the lines. The plugin also proposes the
+   **floor of the fourth ventricle** (blue line), which sets the plane of the SCP images. Drag
+   it if needed.
 3. **Cerebellar peduncles.**
    - **Draw MCP**: the viewer moves 16 mm off the midline. Scroll to the parasagittal image that
      best shows the MCP. Draw a line from its upper to its lower border, then do the other side.
