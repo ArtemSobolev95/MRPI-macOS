@@ -97,32 +97,24 @@ typedef struct {
 
 float MRImageSample(const MRImage *im, MRPt p);   // bilinear at an ROI-coordinate point
 
-typedef struct {
-    MRPt *pons, *midbrain;          // closed outlines (malloc'ed), ROI coordinates
-    int nPons, nMidbrain;
-    double ponsAreaMM2, midbrainAreaMM2;    // areas of the masks
-    MRPt upperA, upperB;            // pons–midbrain border (as given)
-    MRPt lowerA, lowerB;            // pons–medulla border (as given)
-    MRPt topA, topB;                // upper limit of the midbrain tegmentum (found, or as given)
-    int topAuto;                    // 1: the top line was found by the plugin
-    MRPt floorA, floorB;            // floor of the fourth ventricle (posterior border of the pons)
-    int floorOK;
-    double threshold;
-    char message[256];              // why it failed, or a warning
-} MRBrainstemResult;
+typedef struct { MRPt a, b; } MRLine;
 
-/// Outlines the pons (between the two borders) and the midbrain tegmentum (above the upper
-/// border) on a midsagittal T1-weighted image by region growing from seeds the function finds,
-/// on tissue brighter than the halfway level between CSF and brainstem; bridges thinner than
-/// about 2 mm are cut. upper: the pons–midbrain border (superior pontine notch to the inferior
-/// edge of the quadrigeminal plate); lower: the pons–medulla border (through the inferior
-/// pontine notch). top: the upper limit of the midbrain, or NULL to find it (where the tissue
-/// band above the tegmentum stops, narrows or widens, 6–22 mm above the upper border).
-/// Returns 1 when both were outlined (the result may carry a warning in `message`); free with
-/// MRBrainstemResultFree.
-int MRSegmentFromBorders(const MRImage *im, const MRPt upper[2], const MRPt lower[2], const MRPt *top,
-                         MRBrainstemResult *res);
-void MRBrainstemResultFree(MRBrainstemResult *res);
+/// Grows the region connected to `seed` (ROI coordinates) over pixels brighter than
+/// csf + level·(tissue − csf), where tissue is the median within 3 mm of the seed and csf the 5th
+/// percentile within 30 mm. The region never crosses a limiting line (each taken as infinite,
+/// the seed's side kept), stays within 45 mm of the seed, loses bridges thinner than about
+/// 2 mm, and has its holes filled. mask: w·h bytes, 1 inside. Returns the pixel count (0 and a
+/// message on failure).
+long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimits, double level,
+                   unsigned char *mask, double *thresholdOut, char *message, int messageSize);
+
+/// Where a seed lies: 1 between the upper (pons–midbrain) and lower (pons–medulla) lines,
+/// 2 between the upper line and the top of the midbrain, 0 elsewhere.
+int MRClassifySeed(const MRImage *im, MRPt seed, MRLine upper, MRLine lower, MRLine top);
+
+/// Floor of the fourth ventricle: a line fitted to the most posterior pons pixels (20–80 % of
+/// the way from the upper to the lower line), from the top line's level to the lower line's.
+int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, MRLine lower, MRLine top, MRLine *floorOut);
 
 /// Moves each end of the line a–b to the strongest edge within ±windowMM along the line.
 /// brightObject: the structure between the ends is brighter than its surroundings (peduncles);

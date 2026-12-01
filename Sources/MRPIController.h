@@ -5,10 +5,10 @@
 //  MRPI 2.0 on a 3D T1-weighted series:
 //    1. the plugin finds the midsagittal plane (left–right symmetry) and opens sagittal images
 //       aligned to it;
-//    2. you draw the pons–midbrain and pons–medulla borders on the midsagittal image; the plugin
-//       grows the pons and the midbrain tegmentum from seeds it finds (finding the top of the
-//       midbrain too), re-grows them whenever a line is moved, and proposes the floor of the
-//       fourth ventricle;
+//    2. you draw 3 limiting lines on the midsagittal image (midbrain–pons, pons–medulla, top of
+//       the midbrain) and click a seed in each region; the pons and the midbrain tegmentum grow
+//       as brush ROIs that never cross the lines, again whenever a line, a seed or the threshold
+//       changes, and the plugin proposes the floor of the fourth ventricle;
 //    3. you draw the middle cerebellar peduncles on parasagittal images and the superior
 //       cerebellar peduncles on oblique coronal images the plugin builds parallel to the floor of
 //       the fourth ventricle;

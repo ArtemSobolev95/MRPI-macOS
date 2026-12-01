@@ -447,273 +447,145 @@ static long MRGrowRegion(const unsigned char *allowed, long w, long h, long seed
     return count;
 }
 
-// Along a scan line (mm samples), the run above the threshold whose middle is nearest to
-// `target` (mm along the line) among runs at least minLength long. Returns the middle, or NAN.
-static double MRPickRun(const float *vals, int n, double step, double start, float thr, double minLength, double target,
-                        double *runStart, double *runEnd)
-{
-    double bestMid = NAN, bestDist = 1e30;
-    int i = 0;
-    while (i < n) {
-        if (vals[i] < thr) { i++; continue; }
-        int j = i;
-        while (j < n && vals[j] >= thr) j++;
-        double a = start + i * step, b = start + (j - 1) * step;
-        if (b - a >= minLength) {
-            double mid = (a + b) / 2, d = fabs(mid - target);
-            if (target >= a && target <= b) d = 0;
-            if (d < bestDist) { bestDist = d; bestMid = mid; if (runStart) *runStart = a; if (runEnd) *runEnd = b; }
-        }
-        i = j;
-    }
-    return bestMid;
-}
-
 typedef struct { double x, y; } MRMM;   // millimetres in the image plane: (x·sx, y·sy) of an ROI point
 
 static MRMM MRToMM(const MRImage *im, MRPt p) { MRMM q = {p.x * im->sx, p.y * im->sy}; return q; }
 static MRPt MRFromMM(const MRImage *im, double x, double y) { return MRP(x / im->sx, y / im->sy); }
 
-static int MROutlineFromMask(const unsigned char *mask, long w, long h, MRPt **pts)
+
+static double MRSide(MRLine l, MRMM p, const MRImage *im)
 {
-    int n = MRTraceOutline(mask, w, h, pts);
-    if (n > 0) n = MRSimplifyClosed(*pts, n, 0.6);
-    return n;
+    MRMM a = MRToMM(im, l.a), b = MRToMM(im, l.b);
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
 }
 
-// Along the row at distance s above/below the upper border (s < 0: above), the run of tissue
-// nearest to t = centre (mm along the border). Returns its length (0: none) and its middle.
-static double MRRowRun(const MRImage *im, MRMM p1, double ux, double uy, double mx, double my, double s,
-                       double centre, float thr, double *mid)
+long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimits, double level,
+                   unsigned char *mask, double *thresholdOut, char *message, int messageSize)
 {
-    double step = 0.25, a = centre - 25.0;
-    int n = (int)(50.0 / step) + 1;
-    float vals[256];
-    if (n > 256) n = 256;
-    for (int i = 0; i < n; i++) {
-        double t = a + i * step;
-        vals[i] = MRImageSample(im, MRFromMM(im, p1.x + ux * t + mx * s, p1.y + uy * t + my * s));
-    }
-    double ra = 0, rb = 0;
-    double m = MRPickRun(vals, n, step, a, thr, 1.0, centre, &ra, &rb);
-    if (!isfinite(m)) return 0;
-    if (mid) *mid = m;
-    return rb - ra + step;
-}
-
-int MRSegmentFromBorders(const MRImage *im, const MRPt upper[2], const MRPt lower[2], const MRPt *top,
-                         MRBrainstemResult *res)
-{
-    memset(res, 0, sizeof(*res));
     long w = im->w, h = im->h, n = w * h;
-    double sp = im->sx < im->sy ? im->sx : im->sy;
-    // The upper border, oriented anterior → posterior (+x in the plugin's sagittal images).
-    MRMM p1 = MRToMM(im, upper[0]), p2 = MRToMM(im, upper[1]);
-    if (p2.x < p1.x) { MRMM t = p1; p1 = p2; p2 = t; }
-    double ux = p2.x - p1.x, uy = p2.y - p1.y, len12 = hypot(ux, uy);
-    if (len12 < 8.0) { snprintf(res->message, sizeof res->message, "The pons–midbrain line is shorter than 8 mm: draw it across the whole brainstem."); return 0; }
-    ux /= len12; uy /= len12;
-    MRMM l1 = MRToMM(im, lower[0]), l2 = MRToMM(im, lower[1]);
-    double lvx = l2.x - l1.x, lvy = l2.y - l1.y, llen = hypot(lvx, lvy);
-    if (llen < 8.0) { snprintf(res->message, sizeof res->message, "The pons–medulla line is shorter than 8 mm: draw it across the whole brainstem."); return 0; }
-    lvx /= llen; lvy /= llen;
-    MRMM lm = {(l1.x + l2.x) / 2, (l1.y + l2.y) / 2};
-    double mx = -uy, my = ux;                                    // across the upper border, towards the lower one
-    if ((lm.x - p1.x) * mx + (lm.y - p1.y) * my < 0) { mx = -mx; my = -my; }
-    double h3 = (lm.x - p1.x) * mx + (lm.y - p1.y) * my;
-    if (h3 < 8.0) { snprintf(res->message, sizeof res->message, "The two lines are less than 8 mm apart: the first goes between midbrain and pons, the second between pons and medulla."); return 0; }
-    if (fabs(lvx * ux + lvy * uy) < cos(40.0 * M_PI / 180)) { snprintf(res->message, sizeof res->message, "The two lines differ in direction by more than 40°: draw both across the brainstem, roughly parallel."); return 0; }
-    double nlx = -lvy, nly = lvx;                                // across the lower border, away from the upper one
-    if (nlx * mx + nly * my < 0) { nlx = -nlx; nly = -nly; }
-    if ((p1.x - l1.x) * nlx + (p1.y - l1.y) * nly >= 0 || (p2.x - l1.x) * nlx + (p2.y - l1.y) * nly >= 0) {
-        snprintf(res->message, sizeof res->message, "The lines cross: draw the pons–midbrain line above the pons–medulla line."); return 0;
-    }
-    double span = len12 < 35.0 ? len12 : 35.0;                   // the brainstem's depth, for the seeds
-
-    // Band coordinates: T along the upper border from its anterior end, S across it (towards the
-    // pons +), D beyond the lower border (+: medulla side).
-    float *T = (float *)malloc(sizeof(float) * (size_t)n), *S = (float *)malloc(sizeof(float) * (size_t)n), *D = (float *)malloc(sizeof(float) * (size_t)n);
-    for (long y = 0; y < h; y++)
-        for (long x = 0; x < w; x++) {
-            double X = (x + 0.5) * im->sx, Y = (y + 0.5) * im->sy;
-            T[y * w + x] = (float)((X - p1.x) * ux + (Y - p1.y) * uy);
-            S[y * w + x] = (float)((X - p1.x) * mx + (Y - p1.y) * my);
-            D[y * w + x] = (float)((X - l1.x) * nlx + (Y - l1.y) * nly);
-        }
-
-    // CSF level: 5th percentile around the brainstem.
-    float *buf = (float *)malloc(sizeof(float) * (size_t)n);
-    long nb = 0;
-    for (long p = 0; p < n; p++)
-        if (S[p] >= -25 && S[p] <= h3 + 5 && T[p] >= -25 && T[p] <= len12 + 25) buf[nb++] = im->img[p];
-    float csf = MRPercentile(buf, nb, 0.05);
-
-    // Pons seed and tissue level: scan across the middle of the pons, anterior to posterior.
-    double step = 0.25, start = -20.0, end = span + 15.0;
-    int ns = (int)((end - start) / step) + 1;
-    float *scan = (float *)malloc(sizeof(float) * (size_t)ns), *tmp = (float *)malloc(sizeof(float) * (size_t)ns);
-    double sMid = h3 / 2;
-    for (int i = 0; i < ns; i++) {
-        double t = start + i * step;
-        scan[i] = MRImageSample(im, MRFromMM(im, p1.x + ux * t + mx * sMid, p1.y + uy * t + my * sMid));
-    }
-    memcpy(tmp, scan, sizeof(float) * (size_t)ns);
-    float tissue = MRPercentile(tmp, ns, 0.75);
-    float thr = csf + 0.5f * (tissue - csf);
-    double ra = 0, rb = 0;
-    double ponsT = MRPickRun(scan, ns, step, start, thr, 6.0, 0.4 * span, &ra, &rb);
-    if (isfinite(ponsT)) {
-        int k = 0;
-        for (int i = 0; i < ns; i++) { double t = start + i * step; if (t >= ra && t <= rb) tmp[k++] = scan[i]; }
-        tissue = MRPercentile(tmp, k, 0.5);
-        thr = csf + 0.5f * (tissue - csf);
-        ponsT = MRPickRun(scan, ns, step, start, thr, 6.0, 0.4 * span, NULL, NULL);
-    }
-    res->threshold = thr;
-    if (!isfinite(ponsT) || !(tissue > csf)) {
-        snprintf(res->message, sizeof res->message, "No pons found between the lines: check them (and that this is a T1-weighted midsagittal image).");
-        free(T); free(S); free(D); free(buf); free(scan); free(tmp);
+    if (message && messageSize > 0) message[0] = 0;
+    memset(mask, 0, (size_t)n);
+    MRMM sd = MRToMM(im, seed);
+    if (seed.x < 0 || seed.y < 0 || seed.x >= w || seed.y >= h) {
+        if (message) snprintf(message, (size_t)messageSize, "The seed is outside the image.");
         return 0;
     }
-    // Midbrain seed: scan 3 mm above the upper border.
-    double sMb = -3.0;
-    for (int i = 0; i < ns; i++) {
-        double t = start + i * step;
-        scan[i] = MRImageSample(im, MRFromMM(im, p1.x + ux * t + mx * sMb, p1.y + uy * t + my * sMb));
+    // Which side of each line the seed is on; pixels must stay on that side.
+    double side[8];
+    if (nLimits > 8) nLimits = 8;
+    for (int k = 0; k < nLimits; k++) {
+        side[k] = MRSide(limits[k], sd, im) >= 0 ? 1.0 : -1.0;
+        MRMM a = MRToMM(im, limits[k].a), b = MRToMM(im, limits[k].b);
+        double len = hypot(b.x - a.x, b.y - a.y);
+        if (len < 1.0) { if (message) snprintf(message, (size_t)messageSize, "A limiting line is too short."); return 0; }
     }
-    double midT = MRPickRun(scan, ns, step, start, thr, 3.0, 0.35 * span, NULL, NULL);
-
-    // Upper limit of the midbrain: the given line, else where the tegmentum ends going up — the
-    // tissue band (followed row by row) stops at CSF, narrows to a stalk, or widens into the
-    // diencephalon. Between 6 and 22 mm above the border.
-    double tax = 0, tay = 0, tnx = 0, tny = 0, capS = -22.0;
-    int givenTop = top != NULL;
-    if (givenTop) {
-        MRMM t1 = MRToMM(im, top[0]), t2 = MRToMM(im, top[1]);
-        double tvx = t2.x - t1.x, tvy = t2.y - t1.y, tl = hypot(tvx, tvy);
-        if (tl < 1.0) givenTop = 0;
-        else {
-            tax = t1.x; tay = t1.y;
-            tnx = -tvy / tl; tny = tvx / tl;                     // towards the pons
-            if (tnx * mx + tny * my < 0) { tnx = -tnx; tny = -tny; }
-            capS = ((t1.x + t2.x) / 2 - p1.x) * mx + ((t1.y + t2.y) / 2 - p1.y) * my;
-            if (capS > -2.0) { snprintf(res->message, sizeof res->message, "The midbrain top line must lie above the pons–midbrain line."); givenTop = 0; capS = -22.0; }
+    // Levels: brainstem tissue = median within 3 mm of the seed; CSF = 5th percentile within 30 mm.
+    float *near = (float *)malloc(sizeof(float) * (size_t)n), *wide = (float *)malloc(sizeof(float) * (size_t)n);
+    long nn = 0, nw = 0;
+    long r30x = (long)ceil(30.0 / im->sx), r30y = (long)ceil(30.0 / im->sy);
+    long cx = (long)seed.x, cy = (long)seed.y;
+    for (long y = cy - r30y; y <= cy + r30y; y++)
+        for (long x = cx - r30x; x <= cx + r30x; x++) {
+            if (x < 0 || y < 0 || x >= w || y >= h) continue;
+            double d = hypot((x + 0.5) * im->sx - sd.x, (y + 0.5) * im->sy - sd.y);
+            float v = im->img[y * w + x];
+            if (d <= 30.0) wide[nw++] = v;
+            if (d <= 3.0) near[nn++] = v;
         }
+    float tissue = MRPercentile(near, nn, 0.5), csf = MRPercentile(wide, nw, 0.05), bright = MRPercentile(wide, nw, 0.95);
+    free(near); free(wide);
+    if (!(tissue > csf) || tissue - csf < 0.3 * (bright - csf)) {
+        if (message) snprintf(message, (size_t)messageSize, "The seed is not on brainstem tissue: click inside the pons or midbrain.");
+        return 0;
     }
-    if (!givenTop && isfinite(midT)) {
-        double centre = midT, wmin = 1e30, w3 = 0;
-        for (double s = -1.0; s >= -24.0; s -= 0.5) {
-            double mid = centre;
-            double width = MRRowRun(im, p1, ux, uy, mx, my, s, centre, thr, &mid);
-            if (width <= 0) { capS = s + 0.5; break; }
-            if (s >= -3.0) w3 = width > w3 ? width : w3;
-            if (s <= -2.0 && width < wmin) wmin = width;
-            if (s <= -6.0 && (width > 1.6 * wmin || (w3 > 0 && width < 0.35 * w3))) { capS = s + 0.5; break; }
-            centre = mid;
-        }
-        if (capS > -6.0) capS = -6.0;
-        if (capS < -22.0) capS = -22.0;
-    }
-    res->topAuto = !givenTop;
+    if (level < 0.05) level = 0.05;
+    if (level > 0.95) level = 0.95;
+    float thr = (float)(csf + level * (tissue - csf));
+    if (thresholdOut) *thresholdOut = thr;
 
-    // Lines for display: the borders as drawn, the midbrain top parallel to the upper border.
-    res->upperA = upper[0]; res->upperB = upper[1];
-    res->lowerA = lower[0]; res->lowerB = lower[1];
-    if (givenTop) { res->topA = top[0]; res->topB = top[1]; }
-    else {
-        double a0 = -5.0, a1 = len12 + 5.0;
-        res->topA = MRFromMM(im, p1.x + ux * a0 + mx * capS, p1.y + uy * a0 + my * capS);
-        res->topB = MRFromMM(im, p1.x + ux * a1 + mx * capS, p1.y + uy * a1 + my * capS);
+    unsigned char *allowed = (unsigned char *)calloc((size_t)n, 1);
+    for (long p = 0; p < n; p++) {
+        MRMM q = {(p % w + 0.5) * im->sx, (p / w + 0.5) * im->sy};
+        if (im->img[p] < thr || hypot(q.x - sd.x, q.y - sd.y) > 45.0) continue;
+        int ok = 1;
+        for (int k = 0; k < nLimits && ok; k++) if (MRSide(limits[k], q, im) * side[k] < 0) ok = 0;
+        allowed[p] = (unsigned char)ok;
     }
-
+    double sp = im->sx < im->sy ? im->sx : im->sy;
     int r = (int)floor(1.0 / sp + 0.5);
     if (r < 1) r = 1;
     if (r > 4) r = 4;
-    unsigned char *allowed = (unsigned char *)calloc((size_t)n, 1), *region = (unsigned char *)calloc((size_t)n, 1);
-    int ok = 1;
-    char warn[256] = "";
+    long cnt = MRGrowRegion(allowed, w, h, cx, cy, r, mask);
+    free(allowed);
+    if (cnt == 0 && message) snprintf(message, (size_t)messageSize, "Nothing grew from the seed: click on brighter brainstem tissue, or lower the threshold.");
+    return cnt;
+}
 
-    // Pons: between the two borders.
-    double seedX = (p1.x + ux * ponsT + mx * sMid) / im->sx, seedY = (p1.y + uy * ponsT + my * sMid) / im->sy;
+int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, MRLine lower, MRLine top, MRLine *floorOut)
+{
+    long w = im->w, h = im->h, n = w * h;
+    MRMM p1 = MRToMM(im, upper.a), p2 = MRToMM(im, upper.b);
+    if (p2.x < p1.x) { MRMM t = p1; p1 = p2; p2 = t; }
+    double ux = p2.x - p1.x, uy = p2.y - p1.y, len = hypot(ux, uy);
+    if (len < 1.0) return 0;
+    ux /= len; uy /= len;
+    MRMM la = MRToMM(im, lower.a), lb = MRToMM(im, lower.b), ta = MRToMM(im, top.a), tb = MRToMM(im, top.b);
+    MRMM lm = {(la.x + lb.x) / 2, (la.y + lb.y) / 2}, tm = {(ta.x + tb.x) / 2, (ta.y + tb.y) / 2};
+    double mx = -uy, my = ux;
+    if ((lm.x - p1.x) * mx + (lm.y - p1.y) * my < 0) { mx = -mx; my = -my; }
+    double h3 = (lm.x - p1.x) * mx + (lm.y - p1.y) * my;
+    double hTop = (tm.x - p1.x) * mx + (tm.y - p1.y) * my;
+    if (h3 < 4.0) return 0;
+    int nbins = (int)ceil(h3) + 2;
+    double *bt = (double *)malloc(sizeof(double) * (size_t)nbins);
+    double *bx = (double *)malloc(sizeof(double) * (size_t)nbins), *by = (double *)malloc(sizeof(double) * (size_t)nbins);
+    for (int b = 0; b < nbins; b++) bt[b] = -1e30;
     for (long p = 0; p < n; p++) {
-        double dx = (p % w + 0.5) - seedX, dy = (p / w + 0.5) - seedY;
-        allowed[p] = S[p] >= 0 && D[p] <= 0 && hypot(dx * im->sx, dy * im->sy) <= 45.0 && im->img[p] >= thr;
+        if (!pons[p]) continue;
+        double X = (p % w + 0.5) * im->sx - p1.x, Y = (p / w + 0.5) * im->sy - p1.y;
+        double S = X * mx + Y * my, T = X * ux + Y * uy;
+        int b = (int)floor(S);
+        if (b < 0 || b >= nbins || S < 0.2 * h3 || S > 0.8 * h3) continue;
+        if (T > bt[b]) { bt[b] = T; bx[b] = (p % w + 0.5) * im->sx; by[b] = (p / w + 0.5) * im->sy; }
     }
-    long cnt = MRGrowRegion(allowed, w, h, (long)seedX, (long)seedY, r, region);
-    if (cnt > 0) {
-        res->ponsAreaMM2 = cnt * im->sx * im->sy;
-        res->nPons = MROutlineFromMask(region, w, h, &res->pons);
-        // Floor of the fourth ventricle: the most posterior pons pixel at each level (20–80 % of the pons).
-        int nbins = (int)ceil(h3) + 2;
-        double *bt = (double *)malloc(sizeof(double) * (size_t)nbins);
-        double *bx = (double *)malloc(sizeof(double) * (size_t)nbins), *by = (double *)malloc(sizeof(double) * (size_t)nbins);
-        for (int b = 0; b < nbins; b++) bt[b] = -1e30;
-        for (long p = 0; p < n; p++) {
-            if (!region[p]) continue;
-            int b = (int)floor(S[p]);
-            if (b < 0 || b >= nbins || S[p] < 0.2 * h3 || S[p] > 0.8 * h3) continue;
-            if (T[p] > bt[b]) { bt[b] = T[p]; bx[b] = (p % w + 0.5) * im->sx; by[b] = (p / w + 0.5) * im->sy; }
+    double cxm = 0, cym = 0; int k = 0;
+    for (int b = 0; b < nbins; b++) if (bt[b] > -1e29) { cxm += bx[b]; cym += by[b]; k++; }
+    int ok = 0;
+    if (k >= 4) {
+        cxm /= k; cym /= k;
+        double sxx = 0, syy = 0, sxy = 0;
+        for (int b = 0; b < nbins; b++) if (bt[b] > -1e29) {
+            double ex = bx[b] - cxm, ey = by[b] - cym;
+            sxx += ex * ex; syy += ey * ey; sxy += ex * ey;
         }
-        double cx = 0, cy = 0; int k = 0;
-        for (int b = 0; b < nbins; b++) if (bt[b] > -1e29) { cx += bx[b]; cy += by[b]; k++; }
-        if (k >= 4) {
-            cx /= k; cy /= k;
-            double sxx = 0, syy = 0, sxy = 0;
-            for (int b = 0; b < nbins; b++) if (bt[b] > -1e29) {
-                double ex = bx[b] - cx, ey = by[b] - cy;
-                sxx += ex * ex; syy += ey * ey; sxy += ex * ey;
-            }
-            double ang = 0.5 * atan2(2 * sxy, sxx - syy);
-            double fx = cos(ang), fy = sin(ang);
-            double fs = fx * mx + fy * my;
-            if (fabs(fs) > 0.5) {
-                if (fs < 0) { fx = -fx; fy = -fy; fs = -fs; }
-                double sc = (cx - p1.x) * mx + (cy - p1.y) * my;
-                double ka = (capS - sc) / fs, kb = (h3 - sc) / fs;
-                res->floorA = MRFromMM(im, cx + fx * ka, cy + fy * ka);
-                res->floorB = MRFromMM(im, cx + fx * kb, cy + fy * kb);
-                res->floorOK = 1;
-            }
+        double ang = 0.5 * atan2(2 * sxy, sxx - syy);
+        double fx = cos(ang), fy = sin(ang);
+        double fs = fx * mx + fy * my;
+        if (fabs(fs) > 0.5) {
+            if (fs < 0) { fx = -fx; fy = -fy; fs = -fs; }
+            double sc = (cxm - p1.x) * mx + (cym - p1.y) * my;
+            double from = hTop < -2.0 ? hTop : -10.0;
+            double ka = (from - sc) / fs, kb = (h3 - sc) / fs;
+            floorOut->a = MRFromMM(im, cxm + fx * ka, cym + fy * ka);
+            floorOut->b = MRFromMM(im, cxm + fx * kb, cym + fy * kb);
+            ok = 1;
         }
-        free(bt); free(bx); free(by);
-        if (res->ponsAreaMM2 < 250 || res->ponsAreaMM2 > 1100)
-            snprintf(warn, sizeof warn, "Pons area %.0f mm² is unusual: check its outline. ", res->ponsAreaMM2);
-    } else {
-        ok = 0;
-        snprintf(res->message, sizeof res->message, "The pons could not be outlined: check the lines.");
     }
-
-    // Midbrain tegmentum: above the upper border, below the top line.
-    if (ok && isfinite(midT)) {
-        seedX = (p1.x + ux * midT + mx * sMb) / im->sx; seedY = (p1.y + uy * midT + my * sMb) / im->sy;
-        for (long p = 0; p < n; p++) {
-            double X = (p % w + 0.5) * im->sx, Y = (p / w + 0.5) * im->sy;
-            int belowTop = givenTop ? ((X - tax) * tnx + (Y - tay) * tny >= 0) : (S[p] >= capS);
-            double dx = (p % w + 0.5) - seedX, dy = (p / w + 0.5) - seedY;
-            allowed[p] = S[p] < 0 && belowTop && hypot(dx * im->sx, dy * im->sy) <= 35.0 && im->img[p] >= thr;
-        }
-        cnt = MRGrowRegion(allowed, w, h, (long)seedX, (long)seedY, r, region);
-        if (cnt > 0) {
-            res->midbrainAreaMM2 = cnt * im->sx * im->sy;
-            res->nMidbrain = MROutlineFromMask(region, w, h, &res->midbrain);
-            if (res->midbrainAreaMM2 < 40 || res->midbrainAreaMM2 > 300) {
-                size_t l = strlen(warn);
-                snprintf(warn + l, sizeof warn - l, "Midbrain area %.0f mm² is unusual: check its outline and the top line. ", res->midbrainAreaMM2);
-            }
-        } else ok = 0;
-    } else if (ok) ok = 0;
-    if (!ok && !res->message[0]) snprintf(res->message, sizeof res->message, "The midbrain could not be outlined: check the pons–midbrain line.");
-    if (ok && warn[0]) snprintf(res->message, sizeof res->message, "%s", warn);
-
-    free(T); free(S); free(D); free(buf); free(scan); free(tmp); free(allowed); free(region);
+    free(bt); free(bx); free(by);
     return ok;
 }
 
-void MRBrainstemResultFree(MRBrainstemResult *res)
+int MRClassifySeed(const MRImage *im, MRPt seed, MRLine upper, MRLine lower, MRLine top)
 {
-    free(res->pons); free(res->midbrain);
-    res->pons = res->midbrain = NULL;
-    res->nPons = res->nMidbrain = 0;
+    MRMM q = MRToMM(im, seed);
+    // Midpoints of the lower and top lines tell which side of the upper border each region is on.
+    MRMM lm = {(lower.a.x + lower.b.x) / 2 * im->sx, (lower.a.y + lower.b.y) / 2 * im->sy};
+    MRMM tm = {(top.a.x + top.b.x) / 2 * im->sx, (top.a.y + top.b.y) / 2 * im->sy};
+    MRMM um = {(upper.a.x + upper.b.x) / 2 * im->sx, (upper.a.y + upper.b.y) / 2 * im->sy};
+    double su = MRSide(upper, q, im), sl = MRSide(upper, lm, im), st = MRSide(upper, tm, im);
+    if (su * sl > 0 && MRSide(lower, q, im) * MRSide(lower, um, im) > 0) return 1;   // pons
+    if (su * st > 0 && MRSide(top, q, im) * MRSide(top, um, im) > 0) return 2;       // midbrain
+    return 0;
 }
 
 #pragma mark - Snapping

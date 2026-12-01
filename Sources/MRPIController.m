@@ -20,7 +20,8 @@
 #pragma mark - Names
 
 // What the user is asked to draw next.
-static NSString *const MRKindBorder = @"border";
+static NSString *const MRKindLines = @"lines";
+static NSString *const MRKindSeed = @"seed";
 static NSString *const MRKindMCP = @"MCP";
 static NSString *const MRKindSCP = @"SCP";
 static NSString *const MRKindACPC = @"AC-PC";
@@ -31,6 +32,10 @@ static NSString *const MRKindFH = @"FH";
 static NSString *const MRNameUpper = @"MRPI pons–midbrain";
 static NSString *const MRNameLower = @"MRPI pons–medulla";
 static NSString *const MRNameTop = @"MRPI midbrain top";
+static NSString *const MRNameLinePrefix = @"MRPI line ";       // while the 3 lines are drawn
+static NSString *const MRNameSeedPons = @"MRPI seed pons";
+static NSString *const MRNameSeedMidbrain = @"MRPI seed midbrain";
+static NSString *const MRKeyLevel = @"MRPIGrowLevel";           // threshold, % of the way from CSF to tissue
 static NSString *const MRNamePons = @"MRPI Pons";
 static NSString *const MRNameMidbrain = @"MRPI Midbrain";
 static NSString *const MRNameFloor = @"MRPI 4V floor";
@@ -112,8 +117,8 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 @property (strong) NSMutableData *volumeData;            // copy of the source series (float)
 @property (strong) DCMPix *refPix;                       // a source image, for the new images' metadata
 @property (strong) NSArray *refFiles;                    // the source's files (database objects)
-@property (assign) BOOL hasSession, busy, resultsPending, regrowPending, topCustom;
-@property (copy) NSString *lastBorders, *lastTop;        // the lines the outlines were grown from
+@property (assign) BOOL hasSession, busy, resultsPending, regrowPending;
+@property (copy) NSString *lastGrowKey;                  // lines, seeds and threshold of the last growing
 @property (copy) NSString *frameOfReference, *studyUID, *patientLine;
 @property (copy) NSString *armedKind;
 @property (strong) ViewerController *armedViewer;
@@ -123,6 +128,8 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 @property (strong) NSTextField *viewerLabel, *statusLabel, *armedLabel, *resultsField, *cutField, *cut2Field;
 @property (strong) NSPopUpButton *midlinePopup, *languagePopup;
 @property (strong) NSButton *startButton, *snapBox;
+@property (strong) NSSlider *levelSlider;
+@property (strong) NSTextField *levelLabel;
 @end
 
 @implementation MRPIController
@@ -139,7 +146,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 {
     if ((self = [super init])) {
         [[NSUserDefaults standardUserDefaults] registerDefaults:@{MRKeySnap: @YES, MRKeyMidline: @0, MRKeyLanguage: @0,
-                                                                 MRKeyCutMRPI: @13.55, MRKeyCutMRPI2: @2.18}];
+                                                                 MRKeyCutMRPI: @13.55, MRKeyCutMRPI2: @2.18, MRKeyLevel: @50}];
         self.watched = [NSHashTable weakObjectsHashTable];
         _measures.pons = _measures.midbrain = _measures.mcp = _measures.scp = _measures.v3 = _measures.fh = NAN;
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -254,6 +261,12 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     self.cutField = MRNumberField([d doubleForKey:MRKeyCutMRPI], self, @selector(optionChanged:));
     self.cut2Field = MRNumberField([d doubleForKey:MRKeyCutMRPI2], self, @selector(optionChanged:));
     self.languagePopup = MRPopup(@[@"Русский", @"English"], [d integerForKey:MRKeyLanguage], self, @selector(optionChanged:));
+    self.levelSlider = [NSSlider sliderWithValue:[d doubleForKey:MRKeyLevel] minValue:20 maxValue:80 target:self action:@selector(levelChanged:)];
+    [self.levelSlider setControlSize:NSControlSizeSmall];
+    [self.levelSlider setContinuous:YES];
+    [[self.levelSlider.widthAnchor constraintEqualToConstant:220] setActive:YES];
+    self.levelLabel = MRLabel(@"");
+    [self updateLevelLabel];
 
     NSStackView *stack = [NSStackView stackViewWithViews:@[
         self.viewerLabel,
@@ -262,12 +275,14 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
                 @"aligned to the midline; the middle image is the midsagittal plane."),
         MRRow(@[self.midlinePopup, self.startButton]),
         MRHeading(@"2. Pons and midbrain (midsagittal image)"),
-        MRLabel(@"Draw 2 lines across the brainstem: first between midbrain and pons (superior pontine notch to "
-                @"the inferior edge of the quadrigeminal plate), then between pons and medulla (through the inferior "
-                @"pontine notch). The pons and midbrain grow by themselves and follow the lines when you move them; "
-                @"the dashed top of the midbrain is found automatically and can be moved too."),
-        MRRow(@[MRButton(@"Draw Borders", self, @selector(armBorders:)),
-                MRButton(@"Grow Again", self, @selector(growAgain:))]),
+        MRLabel(@"Draw 3 lines across the brainstem, in any order: midbrain–pons (superior pontine notch to the "
+                @"inferior edge of the quadrigeminal plate), pons–medulla (through the inferior pontine notch), and the "
+                @"top of the midbrain tegmentum. Then click a seed in the pons and one in the midbrain: each grows as a "
+                @"brush ROI and never crosses the lines. Moving a line, a seed or the threshold grows them again; "
+                @"touch up with the brush and eraser."),
+        MRRow(@[MRButton(@"Draw 3 Lines", self, @selector(armLines:)),
+                MRButton(@"Place Seeds", self, @selector(armSeeds:))]),
+        MRRow(@[self.levelLabel, self.levelSlider]),
         MRHeading(@"3. Cerebellar peduncles"),
         MRLabel(@"MCP: on a parasagittal image, a line from the upper to the lower border, both sides. "
                 @"SCP: on the oblique coronal images (parallel to the blue floor line), a line from the medial to the "
@@ -515,7 +530,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [self setStatus:[NSString stringWithFormat:@"%@ A new series of %ld sagittal images 1 mm apart has opened on its middle image, "
                      @"the midsagittal plane. If a neighbouring image shows the aqueduct better, scroll to it; then draw the two borders.",
                      how, MRSagCount]];
-    [self armBorders:nil];
+    [self armLines:nil];
 }
 
 #pragma mark Drawing: arming and finishing ROIs
@@ -524,7 +539,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 {
     self.armedKind = kind;
     self.armedViewer = v;
-    [v setROIToolTag:tMesure];
+    [v setROIToolTag:[kind isEqualToString:MRKindSeed] ? t2DPoint : tMesure];
     [[v window] makeKeyAndOrderFront:nil];
     [self.armedLabel setStringValue:message ?: @""];
 }
@@ -544,17 +559,29 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     return NO;
 }
 
-- (void)armBorders:(id)sender
+- (void)armLines:(id)sender
 {
     if (![self needSession]) return;
-    // New borders replace the old ones.
-    [self removeROIsNamed:@[MRNameUpper, MRNameLower, MRNameTop, MRNamePons, MRNameMidbrain, MRNameFloor] fromViewer:self.sagViewer];
-    self.topCustom = NO;
-    self.lastBorders = self.lastTop = nil;
+    // New lines replace the old ones, with everything grown from them.
+    [self removeROIsNamed:[self step2Names] fromViewer:self.sagViewer];
+    self.lastGrowKey = nil;
     [self.sagViewer needsDisplayUpdate];
     [self scheduleResults];
-    [self arm:MRKindBorder viewer:self.sagViewer
-      message:@"Drawing: line 1 between midbrain and pons, then line 2 between pons and medulla, across the brainstem."];
+    [self arm:MRKindLines viewer:self.sagViewer
+      message:@"Drawing: 3 lines across the brainstem — midbrain–pons, pons–medulla, top of the midbrain (any order)."];
+}
+
+- (NSArray *)step2Names
+{
+    return @[MRNameUpper, MRNameLower, MRNameTop, [MRNameLinePrefix stringByAppendingString:@"1"], [MRNameLinePrefix stringByAppendingString:@"2"],
+             MRNameSeedPons, MRNameSeedMidbrain, MRNamePons, MRNameMidbrain, MRNameFloor];
+}
+
+- (void)armSeeds:(id)sender
+{
+    if (![self needSession]) return;
+    [self arm:MRKindSeed viewer:self.sagViewer
+      message:@"Placing seeds: click inside the pons, then inside the midbrain tegmentum (a new click moves that seed)."];
 }
 
 - (void)armMCP:(id)sender
@@ -716,7 +743,8 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [self considerROI:roi];
     if (!self.hasSession) return;
     NSString *name = [roi name];
-    if ([name isEqualToString:MRNameUpper] || [name isEqualToString:MRNameLower] || [name isEqualToString:MRNameTop]) [self scheduleRegrow];
+    if ([name isEqualToString:MRNameUpper] || [name isEqualToString:MRNameLower] || [name isEqualToString:MRNameTop] ||
+        [name isEqualToString:MRNameSeedPons] || [name isEqualToString:MRNameSeedMidbrain]) [self scheduleRegrow];
     if ([name hasPrefix:@"MRPI"]) [self scheduleResults];
 }
 
@@ -732,7 +760,8 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     if (!self.armedKind || ![roi isKindOfClass:[ROI class]] || [[roi name] hasPrefix:@"MRPI"]) return;
     ViewerController *v = self.armedViewer;
     if (!v || ([roi curView] && [roi curView] != [v imageView])) return;
-    if ((long)[roi type] != tMesure || [self.watched containsObject:roi]) return;
+    long want = [self.armedKind isEqualToString:MRKindSeed] ? t2DPoint : tMesure;
+    if ((long)[roi type] != want || [self.watched containsObject:roi]) return;
     [self.watched addObject:roi];
     [self poll:roi kind:self.armedKind viewer:v tries:0];
 }
@@ -747,10 +776,11 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         if (![self viewer:v holdsROI:r pix:&pix] || !pix) { [self.watched removeObject:r]; return; }
         BOOL drawing = [r ROImode] == ROI_drawing || [NSEvent pressedMouseButtons] != 0;
         BOOL ready = NO;
-        if (!drawing) ready = [[r points] count] >= 2 && [r MesureLength:NULL] * 10.0 >= 0.5;
+        if (!drawing) ready = [kind isEqualToString:MRKindSeed] || ([[r points] count] >= 2 && [r MesureLength:NULL] * 10.0 >= 0.5);
         if (ready) {
             [self.watched removeObject:r];
-            if ([kind isEqualToString:MRKindBorder]) [self adoptBorder:r pix:pix];
+            if ([kind isEqualToString:MRKindLines]) [self adoptLine:r pix:pix];
+            else if ([kind isEqualToString:MRKindSeed]) [self adoptSeed:r pix:pix];
             else [self finishLine:r kind:kind pix:pix viewer:v];
         } else if (tries < 3000) {
             [self poll:r kind:kind viewer:v tries:tries + 1];
@@ -762,52 +792,119 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 #pragma mark Step 2: pons and midbrain
 
-// The first border drawn is the pons–midbrain line, the second the pons–medulla line (swapped if
-// they were drawn the other way round).
-- (void)adoptBorder:(ROI *)line pix:(DCMPix *)pix
+static MRLine MRLineOf(ROI *line)
+{
+    MRLine l = {MRPtOf([[line points] objectAtIndex:0]), MRPtOf([[line points] lastObject])};
+    return l;
+}
+
+static MRPt MRSeedOf(ROI *point)
+{
+    NSPoint p = [point rect].origin;
+    MRPt q = {p.x, p.y};
+    return q;
+}
+
+// Lines 1 and 2 are kept as "MRPI line n"; the 3rd one completes the set, and the three are named
+// by height: the highest is the top of the midbrain, then midbrain–pons, then pons–medulla.
+- (void)adoptLine:(ROI *)line pix:(DCMPix *)pix
 {
     ViewerController *v = self.sagViewer;
-    ROI *upper = nil; DCMPix *upPix = nil;
-    [self findROINamed:MRNameUpper inViewer:v roi:&upper pix:&upPix list:NULL];
+    NSMutableArray *lines = [NSMutableArray array];
+    for (NSString *k in @[@"1", @"2"]) {
+        ROI *r = nil; DCMPix *p = nil;
+        [self findROINamed:[MRNameLinePrefix stringByAppendingString:k] inViewer:v roi:&r pix:&p list:NULL];
+        if (r && p == pix) [lines addObject:r];
+    }
     [line setColor:MRColor(255, 255, 0)];
-    if (!upper || upPix != pix) {
-        [self removeROIsNamed:@[MRNameUpper, MRNameLower] fromViewer:v];
-        [line setName:MRNameUpper];
+    [line setThickness:1.5];
+    if ([lines count] < 2) {
+        [line setName:[MRNameLinePrefix stringByAppendingFormat:@"%lu", (unsigned long)[lines count] + 1]];
         [v needsDisplayUpdate];
-        [self.armedLabel setStringValue:@"Drawing: now line 2, between pons and medulla (through the inferior pontine notch)."];
+        [self.armedLabel setStringValue:[NSString stringWithFormat:@"Drawing: line %lu of 3.", (unsigned long)[lines count] + 2]];
         return;
     }
-    [self removeROIsNamed:@[MRNameLower] fromViewer:v];
+    [lines addObject:line];
     MRPlane pl = MRPlaneOfPix(pix);
-    double zu = MRPlaneTo3D(&pl, [self midOf:upper]).z, zl = MRPlaneTo3D(&pl, [self midOf:line]).z;
-    if (zl > zu) { [upper setName:MRNameLower]; [line setName:MRNameUpper]; }   // drawn bottom first
-    else [line setName:MRNameLower];
-    [self disarm:nil];
-    [self growFromBorders:YES];
+    [lines sortUsingComparator:^NSComparisonResult(ROI *a, ROI *b) {
+        MRLine la = MRLineOf(a), lb = MRLineOf(b);
+        double za = MRPlaneTo3D(&pl, (MRPt){(la.a.x + la.b.x) / 2, (la.a.y + la.b.y) / 2}).z;
+        double zb = MRPlaneTo3D(&pl, (MRPt){(lb.a.x + lb.b.x) / 2, (lb.a.y + lb.b.y) / 2}).z;
+        return za > zb ? NSOrderedAscending : za < zb ? NSOrderedDescending : NSOrderedSame;   // highest first
+    }];
+    ROI *topLine = lines[0], *upperLine = lines[1], *lowerLine = lines[2];
+    [topLine setName:MRNameTop];
+    [upperLine setName:MRNameUpper];
+    [lowerLine setName:MRNameLower];
+    [topLine setColor:MRColor(255, 255, 160)];
+    [v needsDisplayUpdate];
+    [self armSeeds:nil];
+    [self setStatus:@"Lines set: the highest is the top of the midbrain, the middle one midbrain–pons, the lowest pons–medulla. "
+                    @"Now click a seed in the pons and one in the midbrain."];
 }
 
-- (MRPt)midOf:(ROI *)line
+- (BOOL)linesOn:(DCMPix *)pix upper:(MRLine *)upper lower:(MRLine *)lower top:(MRLine *)top
 {
-    MRPt a = MRPtOf([[line points] objectAtIndex:0]), b = MRPtOf([[line points] lastObject]);
-    MRPt m = {(a.x + b.x) / 2, (a.y + b.y) / 2};
-    return m;
+    ROI *u = nil, *l = nil, *t = nil;
+    DCMPix *pu = nil, *pl = nil, *pt = nil;
+    [self findROINamed:MRNameUpper inViewer:self.sagViewer roi:&u pix:&pu list:NULL];
+    [self findROINamed:MRNameLower inViewer:self.sagViewer roi:&l pix:&pl list:NULL];
+    [self findROINamed:MRNameTop inViewer:self.sagViewer roi:&t pix:&pt list:NULL];
+    if (!u || !l || !t || pu != pix || pl != pix || pt != pix) return NO;
+    if ([[u points] count] < 2 || [[l points] count] < 2 || [[t points] count] < 2) return NO;
+    *upper = MRLineOf(u); *lower = MRLineOf(l); *top = MRLineOf(t);
+    return YES;
 }
 
-static NSString *MRKeyOfLine(ROI *line)
+- (void)removeROI:(ROI *)roi fromViewer:(ViewerController *)v
 {
-    if (!line || [[line points] count] < 2) return @"-";
-    NSPoint a = [[[line points] objectAtIndex:0] point], b = [[[line points] lastObject] point];
-    return [NSString stringWithFormat:@"%.2f,%.2f,%.2f,%.2f", a.x, a.y, b.x, b.y];
+    for (NSMutableArray *rois in [v roiList:0]) {
+        NSUInteger i = [rois indexOfObjectIdenticalTo:roi];
+        if (i != NSNotFound) MRRemoveFromList(rois, [NSIndexSet indexSetWithIndex:i]);
+    }
+    [v needsDisplayUpdate];
 }
 
-- (void)growAgain:(id)sender
+- (void)adoptSeed:(ROI *)point pix:(DCMPix *)pix
 {
-    if (![self needSession]) return;
-    self.lastBorders = nil;
-    [self growFromBorders:YES];
+    ViewerController *v = self.sagViewer;
+    MRLine upper, lower, top;
+    if (![self linesOn:pix upper:&upper lower:&lower top:&top]) {
+        [self removeROI:point fromViewer:v];
+        [self setStatus:@"Draw the 3 lines on this image first (“Draw 3 Lines”), then place the seeds on the same image."];
+        NSBeep(); return;
+    }
+    MRImage im = MRImageOfPix(pix);
+    int region = MRClassifySeed(&im, MRSeedOf(point), upper, lower, top);
+    if (!region) {
+        [self removeROI:point fromViewer:v];
+        [self setStatus:@"That seed is outside the pons and the midbrain: click between the lines."];
+        NSBeep(); return;
+    }
+    NSString *name = region == 1 ? MRNameSeedPons : MRNameSeedMidbrain;
+    [self removeROIsNamed:@[name] fromViewer:v];            // a new click moves the seed
+    [point setName:name];
+    [point setColor:region == 1 ? MRColor(255, 60, 60) : MRColor(255, 170, 0)];
+    ROI *other = nil;
+    [self findROINamed:region == 1 ? MRNameSeedMidbrain : MRNameSeedPons inViewer:v roi:&other pix:NULL list:NULL];
+    if (other) [self disarm:nil];
+    else [self.armedLabel setStringValue:region == 1 ? @"Placing seeds: now click inside the midbrain tegmentum." : @"Placing seeds: now click inside the pons."];
+    [self growRegions:YES];
 }
 
-// A border or the top line moved: grow again once the mouse is released.
+- (void)updateLevelLabel
+{
+    [self.levelLabel setStringValue:[NSString stringWithFormat:@"Threshold %.0f %%", [self.levelSlider doubleValue]]];
+}
+
+- (void)levelChanged:(id)sender
+{
+    [[NSUserDefaults standardUserDefaults] setDouble:round([self.levelSlider doubleValue]) forKey:MRKeyLevel];
+    [self updateLevelLabel];
+    if (self.hasSession) [self growRegions:NO];
+}
+
+// A line or a seed moved: grow again once the mouse is released.
 - (void)scheduleRegrow
 {
     if (self.regrowPending) return;
@@ -820,8 +917,88 @@ static NSString *MRKeyOfLine(ROI *line)
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         if ([NSEvent pressedMouseButtons] != 0) { [self waitForMouseUpThenRegrow]; return; }
         self.regrowPending = NO;
-        [self growFromBorders:NO];
+        [self growRegions:NO];
     });
+}
+
+static NSString *MRKeyOf(MRLine l)
+{
+    return [NSString stringWithFormat:@"%.2f,%.2f,%.2f,%.2f", l.a.x, l.a.y, l.b.x, l.b.y];
+}
+
+// Grows the pons and the midbrain from their seeds, limited by the three lines, as brush ROIs.
+// force: even if no line, seed or threshold changed since the last time (that would undo the
+// user's brush corrections for nothing).
+- (void)growRegions:(BOOL)force
+{
+    ViewerController *v = self.sagViewer;
+    if (!v) return;
+    ROI *ponsSeed = nil, *midSeed = nil;
+    DCMPix *pix = nil, *midPix = nil;
+    NSMutableArray *list = nil, *midList = nil;
+    [self findROINamed:MRNameSeedPons inViewer:v roi:&ponsSeed pix:&pix list:&list];
+    [self findROINamed:MRNameSeedMidbrain inViewer:v roi:&midSeed pix:&midPix list:&midList];
+    if (!ponsSeed) { pix = midPix; list = midList; }
+    if (!pix || !list || ![pix fImage] || (ponsSeed && midSeed && midPix != pix)) return;
+    MRLine upper, lower, top;
+    if (![self linesOn:pix upper:&upper lower:&lower top:&top]) return;
+    double level = round([self.levelSlider doubleValue]) / 100.0;
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%.2f", MRKeyOf(upper), MRKeyOf(lower), MRKeyOf(top),
+                     ponsSeed ? MRKeyOf((MRLine){MRSeedOf(ponsSeed), MRSeedOf(ponsSeed)}) : @"-",
+                     midSeed ? MRKeyOf((MRLine){MRSeedOf(midSeed), MRSeedOf(midSeed)}) : @"-", level];
+    if (!force && [key isEqualToString:self.lastGrowKey ?: @""]) return;
+    self.lastGrowKey = key;
+
+    MRImage im = MRImageOfPix(pix);
+    MRLine limits[3] = {upper, lower, top};
+    long w = [pix pwidth], h = [pix pheight];
+    unsigned char *mask = (unsigned char *)calloc((size_t)(w * h), 1);
+    unsigned char *tex = (unsigned char *)malloc((size_t)(w * h));
+    NSMutableArray *messages = [NSMutableArray array];
+    [self removeROIsNamed:@[MRNamePons, MRNameMidbrain, MRNameFloor] fromViewer:v];
+    struct { ROI *seed; NSString *name; RGBColor color; NSString *label; } regions[2] = {
+        {ponsSeed, MRNamePons, MRColor(255, 60, 60), @"Pons"}, {midSeed, MRNameMidbrain, MRColor(255, 170, 0), @"Midbrain"}};
+    for (int i = 0; i < 2; i++) {
+        if (!regions[i].seed) continue;
+        char msg[200] = "";
+        double thr = 0;
+        long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, level, mask, &thr, msg, (int)sizeof msg);
+        if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %s", regions[i].label, msg]]; continue; }
+        for (long p = 0; p < w * h; p++) tex[p] = mask[p] ? 255 : 0;
+        ROI *r = [[ROI alloc] initWithTexture:tex textWidth:(int)w textHeight:(int)h textName:regions[i].name
+                                    positionX:0 positionY:0 spacingX:[pix pixelSpacingX] spacingY:[pix pixelSpacingY]
+                                  imageOrigin:NSMakePoint([pix originX], [pix originY])];
+        if (!r) continue;
+        [r setPix:pix];
+        [r setCurView:[v imageView]];
+        [r setName:regions[i].name];
+        [r setColor:regions[i].color];
+        [r setOpacity:0.45];
+        [list addObject:r];
+        double area = n * im.sx * im.sy;
+        if (i == 0 && (area < 250 || area > 1100)) [messages addObject:[NSString stringWithFormat:@"Pons area %.0f mm² is unusual: check it.", area]];
+        if (i == 1 && (area < 40 || area > 300)) [messages addObject:[NSString stringWithFormat:@"Midbrain area %.0f mm² is unusual: check it and the top line.", area]];
+        if (i == 0) {
+            MRLine fl;
+            if (MRFloorFromPons(&im, mask, upper, lower, top, &fl)) {
+                MRPt f[2] = {fl.a, fl.b};
+                ROI *fr = [self newROI:tMesure pix:pix viewer:v name:MRNameFloor color:MRColor(60, 140, 255)];
+                [fr setPoints:MRPointsArray(f, 2)];
+                [list addObject:fr];
+            }
+        }
+    }
+    free(mask); free(tex);
+    [v needsDisplayUpdate];
+    NSString *extra = [messages count] ? [[messages componentsJoinedByString:@" "] stringByAppendingString:@" "] : @"";
+    if (ponsSeed && midSeed)
+        [self setStatus:[NSString stringWithFormat:@"%@Pons (red) and midbrain (orange) grown between the lines at a threshold of %.0f %%. "
+                         @"Move a line, a seed or the slider to grow them again; correct small errors with the brush and eraser "
+                         @"(they are kept until the next growing). The blue line is the floor of the fourth ventricle. Next: “Draw MCP”.",
+                         extra, level * 100]];
+    else [self setStatus:[NSString stringWithFormat:@"%@Now click a seed in the %@.", extra, ponsSeed ? @"midbrain" : @"pons"]];
+    if ([messages count]) NSBeep();
+    [self scheduleResults];
 }
 
 - (ROI *)newROI:(long)type pix:(DCMPix *)pix viewer:(ViewerController *)v name:(NSString *)name color:(RGBColor)color
@@ -839,77 +1016,6 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
     NSMutableArray *a = [NSMutableArray arrayWithCapacity:(NSUInteger)n];
     for (int i = 0; i < n; i++) [a addObject:[MyPoint point:NSMakePoint(p[i].x, p[i].y)]];
     return a;
-}
-
-// Grows the pons and the midbrain from the two borders (and the top line, if the user moved it).
-// force: even if no line changed since the last time.
-- (void)growFromBorders:(BOOL)force
-{
-    ViewerController *v = self.sagViewer;
-    if (!v) return;
-    ROI *upper = nil, *lower = nil, *top = nil;
-    DCMPix *pix = nil, *lowPix = nil, *topPix = nil;
-    NSMutableArray *list = nil;
-    [self findROINamed:MRNameUpper inViewer:v roi:&upper pix:&pix list:&list];
-    [self findROINamed:MRNameLower inViewer:v roi:&lower pix:&lowPix list:NULL];
-    [self findROINamed:MRNameTop inViewer:v roi:&top pix:&topPix list:NULL];
-    if (!upper || !lower || [[upper points] count] < 2 || [[lower points] count] < 2) return;
-    if (lowPix != pix) { [self setStatus:@"Both borders must be on the same (midsagittal) image: draw them again."]; NSBeep(); return; }
-    if (!pix || ![pix fImage]) return;
-
-    NSString *borders = [MRKeyOfLine(upper) stringByAppendingFormat:@"|%@", MRKeyOfLine(lower)];
-    NSString *topKey = MRKeyOfLine(top);
-    BOOL bordersMoved = ![borders isEqualToString:self.lastBorders ?: @""];
-    BOOL topMoved = top && topPix == pix && self.lastTop && ![topKey isEqualToString:self.lastTop];
-    if (!force && !bordersMoved && !topMoved) return;
-    if (topMoved) self.topCustom = YES;
-
-    MRImage im = MRImageOfPix(pix);
-    MRPt up[2] = {MRPtOf([[upper points] objectAtIndex:0]), MRPtOf([[upper points] lastObject])};
-    MRPt low[2] = {MRPtOf([[lower points] objectAtIndex:0]), MRPtOf([[lower points] lastObject])};
-    MRPt topPts[2];
-    BOOL useTop = self.topCustom && top && topPix == pix && [[top points] count] >= 2;
-    if (useTop) { topPts[0] = MRPtOf([[top points] objectAtIndex:0]); topPts[1] = MRPtOf([[top points] lastObject]); }
-    MRBrainstemResult res;
-    int ok = MRSegmentFromBorders(&im, up, low, useTop ? topPts : NULL, &res);
-
-    [self removeROIsNamed:useTop ? @[MRNamePons, MRNameMidbrain, MRNameFloor] : @[MRNamePons, MRNameMidbrain, MRNameFloor, MRNameTop]
-               fromViewer:v];
-    if (res.nPons > 2) {
-        ROI *r = [self newROI:tCPolygon pix:pix viewer:v name:MRNamePons color:MRColor(255, 60, 60)];
-        [r setPoints:MRPointsArray(res.pons, res.nPons)];
-        [list addObject:r];
-    }
-    if (res.nMidbrain > 2) {
-        ROI *r = [self newROI:tCPolygon pix:pix viewer:v name:MRNameMidbrain color:MRColor(255, 170, 0)];
-        [r setPoints:MRPointsArray(res.midbrain, res.nMidbrain)];
-        [list addObject:r];
-    }
-    if (!useTop && (res.topA.x != 0 || res.topA.y != 0)) {
-        MRPt t[2] = {res.topA, res.topB};
-        ROI *r = [self newROI:tMesure pix:pix viewer:v name:MRNameTop color:MRColor(255, 255, 160)];
-        [r setPoints:MRPointsArray(t, 2)];
-        [r setThickness:1.0];
-        [list addObject:r];
-        top = r;
-    }
-    if (res.floorOK) {
-        MRPt f[2] = {res.floorA, res.floorB};
-        ROI *r = [self newROI:tMesure pix:pix viewer:v name:MRNameFloor color:MRColor(60, 140, 255)];
-        [r setPoints:MRPointsArray(f, 2)];
-        [list addObject:r];
-    }
-    self.lastBorders = borders;
-    self.lastTop = MRKeyOfLine(top);
-    NSString *msg = [NSString stringWithUTF8String:res.message] ?: @"";
-    MRBrainstemResultFree(&res);
-    [v needsDisplayUpdate];
-    if (ok) [self setStatus:[NSString stringWithFormat:@"Pons (red) and midbrain tegmentum (orange) grown from the yellow borders%@. %@"
-                             @"Move any yellow line and they grow again; drag outline points for small corrections. "
-                             @"The blue line is the floor of the fourth ventricle (for the SCP images). Next: “Draw MCP”.",
-                             useTop ? @" and your top line" : @"; the top of the midbrain was found automatically", msg]];
-    else { [self setStatus:[NSString stringWithFormat:@"%@ Move the lines, or draw the outlines yourself with the closed polygon tool and name them “MRPI Pons” and “MRPI Midbrain”.", msg]]; NSBeep(); }
-    [self scheduleResults];
 }
 
 #pragma mark Steps 3–4: lines
@@ -989,8 +1095,9 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
             for (ROI *r in rois) {
                 NSString *name = [r name];
                 if (![name hasPrefix:@"MRPI "]) continue;
-                if ([name isEqualToString:MRNamePons] && [r type] == tCPolygon) pons = [r roiArea] * 100.0;
-                else if ([name isEqualToString:MRNameMidbrain] && [r type] == tCPolygon) midbrain = [r roiArea] * 100.0;
+                BOOL area = [r type] == tCPolygon || [r type] == tPlain;
+                if ([name isEqualToString:MRNamePons] && area) pons = [r roiArea] * 100.0;
+                else if ([name isEqualToString:MRNameMidbrain] && area) midbrain = [r roiArea] * 100.0;
                 else if ([r type] == tMesure && [[r points] count] >= 2) {
                     double mm = [r MesureLength:NULL] * 10.0;
                     if (!(mm > 0)) continue;

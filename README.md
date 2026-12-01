@@ -31,24 +31,23 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    head's left–right symmetry (tilts up to ±15°). It then opens a new series of 61 sagittal images
    aligned to that plane, 1 mm apart, on its middle image. If the head is straight in a sagittal
    acquisition, you can choose *Midline: the current sagittal image* instead.
-2. **Pons and midbrain: draw two lines.** On the midsagittal image, draw two lines across the
-   brainstem (the line tool is already selected):
-   1. between **midbrain and pons**: superior pontine notch to the inferior edge of the
-      quadrigeminal plate;
-   2. between **pons and medulla**: through the inferior pontine notch (by the method, parallel to
-      the first).
+2. **Pons and midbrain: 3 lines, 2 seeds.** On the midsagittal image, draw 3 lines across the
+   brainstem with the line tool (already selected), in any order:
+   - **midbrain–pons**: superior pontine notch to the inferior edge of the quadrigeminal plate;
+   - **pons–medulla**: through the inferior pontine notch (by the method, parallel to the first);
+   - **top of the midbrain tegmentum**: where it meets the diencephalon.
 
-   That's all. The plugin places the seeds itself and grows the **pons** (red) between the lines,
-   and the **midbrain tegmentum** (orange) above the first line, tectum excluded. It grows tissue
-   brighter than the halfway level between CSF and brainstem, and cuts bridges thinner than about
-   2 mm (the superior medullary velum, for example). The **top of the midbrain** (dashed yellow)
-   is found automatically: it is where the tissue band above the tegmentum stops at CSF, narrows
-   to a stalk, or widens into the diencephalon (6–22 mm above the first line).
-   **Move any of the three lines and both regions grow again** as soon as you release the mouse.
-   Once you move the top line, it stays where you put it. Drag outline points for small
-   corrections; **Grow Again** redoes the outlines from the lines. The plugin also proposes the
-   **floor of the fourth ventricle** (blue line), which sets the plane of the SCP images. Drag
-   it if needed.
+   The plugin names them by height. Then click a **seed** in the pons and one in the midbrain
+   (the 2D point tool is selected for you). Each region grows from its seed as a **brush ROI**:
+   pons red, midbrain orange. It grows over tissue brighter than the **threshold**, which you set
+   with the slider (20–80 % of the way from CSF to the tissue at the seed, default 50 %). A region
+   **never crosses the lines**, which are treated as infinite. Bridges thinner than about 2 mm
+   (the superior medullary velum, for example) are cut, holes are filled, and the tectum stays
+   out behind the aqueduct. **Moving a line, a seed or the slider grows both regions again**
+   once you release the mouse. Correct small errors with IsiX's brush and eraser; your
+   corrections are kept until the next growing. Clicking a new seed in a region moves that
+   region's seed. The plugin also fits the **floor of the fourth ventricle** to the back of the
+   grown pons (blue line), which sets the plane of the SCP images. Drag it if needed.
 3. **Cerebellar peduncles.**
    - **Draw MCP**: the viewer moves 16 mm off the midline. Scroll to the parasagittal image that
      best shows the MCP. Draw a line from its upper to its lower border, then do the other side.
@@ -74,8 +73,9 @@ mean width (with the number of lines), M/P, MRPI and MRPI 2.0, flagged against t
 **Copy Report** puts a sentence on the clipboard, in Russian (decimal comma) or English.
 Each copy is also recorded in `~/Library/Application Support/MRPI/<StudyInstanceUID>.json`.
 
-You can draw the outlines yourself instead. Use the closed polygon tool on the midsagittal image
-and name the outlines `MRPI Pons` and `MRPI Midbrain`. They are then used like the plugin's own.
+You can also draw the regions yourself, with the closed polygon or the brush tool on the
+midsagittal image. Name them `MRPI Pons` and `MRPI Midbrain`; they are then used like the
+plugin's own.
 
 ### Cut-offs (editable in the panel)
 
@@ -97,9 +97,8 @@ over about 80 years of age, and in normal-pressure hydrocephalus MRPI 2.0 overla
   floor line, for example), close their window and click the button again.
 - Reformatted images are interpolated (trilinear) from the original voxels; they are as sharp as
   the acquisition allows.
-- The outlines use simple thresholding and region growing, not a trained model. Expect to touch
-  them up, for example where the basilar artery is bright after contrast, or when the aqueduct
-  isn't visible.
+- Growing is simple thresholding, not a trained model. Expect to touch it up, for example where
+  the basilar artery is bright after contrast, or when the aqueduct isn't visible.
 - The midline search assumes a roughly symmetric head. With large lesions or a strong
   asymmetry, use *the current sagittal image*.
 
