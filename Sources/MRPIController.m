@@ -22,7 +22,6 @@
 // What the user is asked to draw next.
 static NSString *const MRKindLines = @"lines";
 static NSString *const MRKindSeed = @"seed";
-static NSString *const MRKindCut = @"cut";
 static NSString *const MRKindMCP = @"MCP";
 static NSString *const MRKindSCP = @"SCP";
 static NSString *const MRKindACPC = @"AC-PC";
@@ -36,7 +35,6 @@ static NSString *const MRNameTop = @"MRPI midbrain top";
 static NSString *const MRNameLinePrefix = @"MRPI line ";       // while the 3 lines are drawn
 static NSString *const MRNameSeedPons = @"MRPI seed pons";
 static NSString *const MRNameSeedMidbrain = @"MRPI seed midbrain";
-static NSString *const MRNameCut = @"MRPI cut";
 static NSString *const MRKeyLevel = @"MRPIGrowLevel";           // threshold, % of the way from CSF to tissue
 static NSString *const MRNamePons = @"MRPI Pons";
 static NSString *const MRNameMidbrain = @"MRPI Midbrain";
@@ -283,10 +281,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
                 @"brush ROI and never crosses the lines. Moving a line, a seed or the threshold grows them again; "
                 @"touch up with the brush and eraser."),
         MRRow(@[MRButton(@"Draw 3 Lines", self, @selector(armLines:)),
-                MRButton(@"Place Seeds", self, @selector(armSeeds:)),
-                MRButton(@"Draw Cut Line", self, @selector(armCut:))]),
-        MRLabel(@"If a region leaks into the tectal plate or a mammillary body, draw a cut line across the leak: along the "
-                @"aqueduct, or behind the mammillary body. Growing never crosses a cut line; delete one to undo it."),
+                MRButton(@"Place Seeds", self, @selector(armSeeds:))]),
         MRRow(@[self.levelLabel, self.levelSlider]),
         MRHeading(@"3. Cerebellar peduncles"),
         MRLabel(@"MCP: on a parasagittal image, a line from the upper to the lower border, both sides. "
@@ -579,14 +574,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 - (NSArray *)step2Names
 {
     return @[MRNameUpper, MRNameLower, MRNameTop, [MRNameLinePrefix stringByAppendingString:@"1"], [MRNameLinePrefix stringByAppendingString:@"2"],
-             MRNameSeedPons, MRNameSeedMidbrain, MRNamePons, MRNameMidbrain, MRNameFloor, MRNameCut];
-}
-
-- (void)armCut:(id)sender
-{
-    if (![self needSession]) return;
-    [self arm:MRKindCut viewer:self.sagViewer
-      message:@"Drawing: cut lines across leaks (along the aqueduct, behind a mammillary body); “Stop Drawing” when done."];
+             MRNameSeedPons, MRNameSeedMidbrain, MRNamePons, MRNameMidbrain, MRNameFloor];
 }
 
 - (void)armSeeds:(id)sender
@@ -756,15 +744,13 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     if (!self.hasSession) return;
     NSString *name = [roi name];
     if ([name isEqualToString:MRNameUpper] || [name isEqualToString:MRNameLower] || [name isEqualToString:MRNameTop] ||
-        [name isEqualToString:MRNameSeedPons] || [name isEqualToString:MRNameSeedMidbrain] || [name isEqualToString:MRNameCut]) [self scheduleRegrow];
+        [name isEqualToString:MRNameSeedPons] || [name isEqualToString:MRNameSeedMidbrain]) [self scheduleRegrow];
     if ([name hasPrefix:@"MRPI"]) [self scheduleResults];
 }
 
 - (void)roiRemoved:(NSNotification *)note
 {
-    if (!self.hasSession) return;
-    [self scheduleResults];
-    [self scheduleRegrow];     // a deleted cut line or seed (does nothing if none of the inputs changed)
+    if (self.hasSession) [self scheduleResults];
 }
 
 // A ROI the user has started to draw while a kind is armed: watch it until it is finished.
@@ -795,7 +781,6 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
             [self.watched removeObject:r];
             if ([kind isEqualToString:MRKindLines]) [self adoptLine:r pix:pix];
             else if ([kind isEqualToString:MRKindSeed]) [self adoptSeed:r pix:pix];
-            else if ([kind isEqualToString:MRKindCut]) [self adoptCut:r];
             else [self finishLine:r kind:kind pix:pix viewer:v];
         } else if (tries < 3000) {
             [self poll:r kind:kind viewer:v tries:tries + 1];
@@ -907,27 +892,6 @@ static MRPt MRSeedOf(ROI *point)
     [self growRegions:YES];
 }
 
-- (void)adoptCut:(ROI *)line
-{
-    [line setName:MRNameCut];
-    [line setColor:MRColor(255, 255, 255)];
-    [line setThickness:1.0];
-    [self.sagViewer needsDisplayUpdate];
-    [self growRegions:NO];
-}
-
-// The cut lines on an image.
-- (NSArray *)cutsOn:(DCMPix *)pix
-{
-    NSMutableArray *cuts = [NSMutableArray array];
-    NSArray *perSlice = [self.sagViewer roiList:0], *pixList = [self.sagViewer pixList:0];
-    NSUInteger s = [pixList indexOfObjectIdenticalTo:pix];
-    if (s == NSNotFound || s >= [perSlice count]) return cuts;
-    for (ROI *r in [perSlice objectAtIndex:s])
-        if ([[r name] isEqualToString:MRNameCut] && [[r points] count] >= 2) [cuts addObject:r];
-    return cuts;
-}
-
 - (void)updateLevelLabel
 {
     [self.levelLabel setStringValue:[NSString stringWithFormat:@"Threshold %.0f %%", [self.levelSlider doubleValue]]];
@@ -979,14 +943,9 @@ static NSString *MRKeyOf(MRLine l)
     MRLine upper, lower, top;
     if (![self linesOn:pix upper:&upper lower:&lower top:&top]) return;
     double level = round([self.levelSlider doubleValue]) / 100.0;
-    NSArray *cutROIs = [self cutsOn:pix];
-    int nCuts = (int)MIN([cutROIs count], (NSUInteger)32);
-    MRLine cuts[32];
-    NSMutableString *cutKey = [NSMutableString string];
-    for (int i = 0; i < nCuts; i++) { cuts[i] = MRLineOf(cutROIs[i]); [cutKey appendFormat:@"%@;", MRKeyOf(cuts[i])]; }
-    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%.2f|%@", MRKeyOf(upper), MRKeyOf(lower), MRKeyOf(top),
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%.2f", MRKeyOf(upper), MRKeyOf(lower), MRKeyOf(top),
                      ponsSeed ? MRKeyOf((MRLine){MRSeedOf(ponsSeed), MRSeedOf(ponsSeed)}) : @"-",
-                     midSeed ? MRKeyOf((MRLine){MRSeedOf(midSeed), MRSeedOf(midSeed)}) : @"-", level, cutKey];
+                     midSeed ? MRKeyOf((MRLine){MRSeedOf(midSeed), MRSeedOf(midSeed)}) : @"-", level];
     if (!force && [key isEqualToString:self.lastGrowKey ?: @""]) return;
     self.lastGrowKey = key;
 
@@ -1003,7 +962,7 @@ static NSString *MRKeyOf(MRLine l)
         if (!regions[i].seed) continue;
         char msg[200] = "";
         double thr = 0;
-        long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, cuts, nCuts, level, mask, &thr, msg, (int)sizeof msg);
+        long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, NULL, 0, level, mask, &thr, msg, (int)sizeof msg);
         if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %s", regions[i].label, msg]]; continue; }
         for (long p = 0; p < w * h; p++) tex[p] = mask[p] ? 255 : 0;
         ROI *r = [[ROI alloc] initWithTexture:tex textWidth:(int)w textHeight:(int)h textName:regions[i].name
@@ -1034,7 +993,7 @@ static NSString *MRKeyOf(MRLine l)
     NSString *extra = [messages count] ? [[messages componentsJoinedByString:@" "] stringByAppendingString:@" "] : @"";
     if (ponsSeed && midSeed)
         [self setStatus:[NSString stringWithFormat:@"%@Pons (red) and midbrain (orange) grown between the lines at a threshold of %.0f %%. "
-                         @"If the midbrain leaks into the tectal plate or a mammillary body, “Draw Cut Line” across the leak. "
+                         @"If the midbrain includes the tectal plate or a mammillary body, raise the threshold until they drop out. "
                          @"Move a line, a seed or the slider to grow them again; correct small errors with the brush and eraser "
                          @"(they are kept until the next growing). The blue line is the floor of the fourth ventricle. Next: “Draw MCP”.",
                          extra, level * 100]];

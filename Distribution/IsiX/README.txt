@@ -42,9 +42,9 @@ MRPI (Parkinsonism Index). In the panel:
    (through the inferior pontine notch) and the top of the midbrain tegmentum. Then click a seed
    in the pons and one in the midbrain: each grows as a brush ROI (pons red, midbrain orange)
    and never crosses the lines. Moving a line, a seed or the threshold slider grows them again;
-   correct with the brush and eraser. If the midbrain leaks into the tectal plate or a
-   mammillary body, "Draw Cut Line" across the leak (along the aqueduct, behind the mammillary
-   body): growing never crosses it. The blue line is the floor of the fourth ventricle.
+   correct with the brush and eraser. If the midbrain includes the tectal plate or a
+   mammillary body, raise the threshold until they drop out. The blue line is the floor of
+   the fourth ventricle.
 3. "Draw MCP": a line across each middle cerebellar peduncle (upper to lower border) on a
    parasagittal image. "Draw SCP": oblique coronal images parallel to the floor of the fourth
    ventricle open; measure each superior cerebellar peduncle (medial to lateral border) on 3

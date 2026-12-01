@@ -48,12 +48,11 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    corrections are kept until the next growing. Clicking a new seed in a region moves that
    region's seed.
 
-   **Cut lines.** At about 1 mm resolution the aqueduct, or the CSF at the top of the
-   interpeduncular fossa, can be bridged by partial volume. The midbrain then grows into the
-   **tectal plate** or a **mammillary body**, which the method excludes. Click **Draw Cut Line**
-   and draw a short line across the leak: along the aqueduct for the tectum, or behind the
-   mammillary body. Growing never crosses a cut line. Unlike the three main lines, a cut line
-   acts only where it is drawn. Draw as many as needed, and delete one to undo it.
+   **Tectal plate and mammillary bodies.** At about 1 mm resolution the aqueduct, or the CSF at
+   the top of the interpeduncular fossa, can be bridged by partial volume. The midbrain may then
+   include the tectal plate or a mammillary body, which the method excludes. **Raise the
+   threshold** until they drop out: the thin partial-volume bridges go first. The slider keeps
+   its last value for the next case.
 
    The plugin also fits the **floor of the fourth ventricle** to the back of the
    grown pons (blue line), which sets the plane of the SCP images. Drag it if needed.
