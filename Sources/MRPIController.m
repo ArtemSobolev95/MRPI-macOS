@@ -286,13 +286,39 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 // A button for a drawing tool: shown pressed and blue while the tool is active;
 // clicking it again stops the tool.
+// Drawn by the plugin (a layer with its own colour), not as a standard bezel: macOS greys out a
+// standard button's colour whenever the panel is not the key window, which it rarely is while
+// you draw in the viewer.
 - (NSButton *)toolButton:(NSString *)title kind:(NSString *)kind action:(SEL)action
 {
     NSButton *b = MRButton(title, self, action);
-    [b setButtonType:NSButtonTypePushOnPushOff];
+    [b setButtonType:NSButtonTypeMomentaryChange];
+    [b setBordered:NO];
+    [b setWantsLayer:YES];
+    b.layer.cornerRadius = 5;
+    b.layer.borderWidth = 0.5;
+    NSSize size = [b intrinsicContentSize];
+    [[b.widthAnchor constraintEqualToConstant:size.width + 20] setActive:YES];
+    [[b.heightAnchor constraintEqualToConstant:22] setActive:YES];
     if (!self.toolButtons) self.toolButtons = [NSMutableDictionary dictionary];
     self.toolButtons[kind] = b;
+    [self styleToolButton:b on:NO];
     return b;
+}
+
+- (void)styleToolButton:(NSButton *)b on:(BOOL)on
+{
+    NSColor *fill = on ? [NSColor systemBlueColor] : [NSColor colorWithWhite:0.5 alpha:0.15];
+    NSColor *edge = on ? [NSColor systemBlueColor] : [NSColor colorWithWhite:0.5 alpha:0.45];
+    NSColor *text = on ? [NSColor whiteColor] : [NSColor labelColor];
+    b.layer.backgroundColor = fill.CGColor;
+    b.layer.borderColor = edge.CGColor;
+    NSFont *font = on ? [NSFont boldSystemFontOfSize:[NSFont smallSystemFontSize]] : [NSFont systemFontOfSize:[NSFont smallSystemFontSize]];
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    [ps setAlignment:NSTextAlignmentCenter];
+    [b setAttributedTitle:[[NSAttributedString alloc] initWithString:[b title]
+                                                          attributes:@{NSForegroundColorAttributeName: text, NSFontAttributeName: font,
+                                                                       NSParagraphStyleAttributeName: ps}]];
 }
 
 - (void)updateToolButtons
@@ -300,9 +326,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     for (NSString *kind in self.toolButtons) {
         NSButton *b = self.toolButtons[kind];
         BOOL on = [kind isEqualToString:@"eraser"] ? self.eraserMonitor != nil : [kind isEqualToString:self.armedKind ?: @""];
-        [b setState:on ? NSControlStateValueOn : NSControlStateValueOff];
-        [b setBezelColor:on ? [NSColor systemBlueColor] : nil];
-        [b setContentTintColor:on ? [NSColor whiteColor] : nil];
+        [self styleToolButton:b on:on];
     }
 }
 
