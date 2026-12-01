@@ -6,6 +6,7 @@
 //
 
 #import "MRPIController.h"
+#import <objc/message.h>
 #import "MRPICore.h"
 #import "ViewerController.h"
 #if __has_include("ViewerController+ROI.h")      // IsiX keeps the ROI methods in a category
@@ -66,6 +67,19 @@ static const long MRSCPCount = 31, MRSCPZero = 6;
 static const long MRAxCount = 56, MRAxZero = 10;
 
 static RGBColor MRColor(int r, int g, int b) { RGBColor c = {(unsigned short)(r * 257), (unsigned short)(g * 257), (unsigned short)(b * 257)}; return c; }
+
+#pragma mark - New viewer windows
+
+// +[ViewerController newWindow:::] does not give its caller ownership of the viewer (the viewer
+// owns itself and is released when its window closes), but its name starts with "new", so ARC
+// assumes it does and releases the viewer once more: IsiX then crashes when the window is closed
+// ("-[ViewerController release]: message sent to deallocated instance"). Called through
+// objc_msgSend with a plain function type, the result is treated as not owned.
+static ViewerController *MRNewViewerWindow(NSMutableArray *pixList, NSMutableArray *fileList, NSData *data)
+{
+    typedef ViewerController *(*MRNewWindowFn)(id, SEL, NSMutableArray *, NSMutableArray *, NSData *);
+    return ((MRNewWindowFn)objc_msgSend)([ViewerController class], @selector(newWindow:::), pixList, fileList, data);
+}
 
 #pragma mark - Geometry of viewer images
 
@@ -613,7 +627,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         if ([host pixList:0] == pixList) v = host;   // else the series is in use by other windows (MPR…)
     }
     if (!v) {
-        v = [ViewerController newWindow:pixList :fileList :data];
+        v = MRNewViewerWindow(pixList, fileList, data);
         [v setPostprocessed:YES];      // derived images, as IsiX marks its own resampled series
     }
     if (v && index >= 0 && index < count) [v setImageIndex:index];
