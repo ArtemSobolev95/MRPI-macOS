@@ -58,10 +58,14 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    **never crosses the lines**, which are treated as infinite. Bridges thinner than about 2 mm
    (the superior medullary velum, for example) are cut, holes are filled, and the tectum stays
    out behind the aqueduct. **Moving a line, a seed or the slider grows both regions again**
-   once you release the mouse. Correct small errors with the plugin's **Eraser**: switch it on,
-   choose a radius (1, 2, 3 or 5 mm) and drag over the midsagittal image. It removes pixels from
-   both regions, and **Undo Erase** takes back the last stroke. Erasing is kept until the next
-   growing. Clicking a new seed in a region moves that
+   once you release the mouse. Correct small errors with the plugin's **Brush** and **Eraser**
+   (radius 1, 2, 3 or 5 mm), dragging over the midsagittal image:
+   - the **Brush** adds pixels to the region where the stroke starts, pons or midbrain, and never
+     paints past that region's lines;
+   - the **Eraser** removes pixels from both regions;
+   - **Undo Stroke** takes back the last stroke.
+
+   Corrections are kept until the next growing. Clicking a new seed in a region moves that
    region's seed.
 
    **Tectal plate and mammillary bodies.** At about 1 mm resolution the aqueduct, or the CSF at

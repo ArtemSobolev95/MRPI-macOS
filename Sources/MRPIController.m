@@ -158,6 +158,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
     MRVolume _volume;
     MRMidPlane _mid;
     MRMeasures _measures;
+    MRLine _paintUpper, _paintLower, _paintTop;   // the lines a brush stroke stays within
 }
 @property (strong) ViewerController *candidate;          // the viewer the panel was opened on
 @property (strong) ViewerController *target;             // the viewer whose series becomes the sagittal images
@@ -182,7 +183,10 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 // Eraser: a local mouse monitor on the sagittal viewer while it is on.
 @property (strong) NSButton *eraserButton;
 @property (strong) NSPopUpButton *eraserPopup;
-@property (strong) id eraserMonitor;
+@property (strong) id eraserMonitor;                    // mouse monitor while the Brush or the Eraser is on
+@property (copy) NSString *paintMode;                    // @"brush" or @"eraser"
+@property (assign) int paintRegion;                      // brush stroke: 1 pons, 2 midbrain
+@property (strong) NSButton *brushButton;
 @property (assign) BOOL stroking;
 @property (assign) NSPoint lastErasePoint;
 @property (assign) CFAbsoluteTime lastEraseRebuild;
@@ -325,7 +329,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 {
     for (NSString *kind in self.toolButtons) {
         NSButton *b = self.toolButtons[kind];
-        BOOL on = [kind isEqualToString:@"eraser"] ? self.eraserMonitor != nil : [kind isEqualToString:self.armedKind ?: @""];
+        BOOL on = ([kind isEqualToString:@"eraser"] || [kind isEqualToString:@"brush"])
+                  ? (self.eraserMonitor != nil && [kind isEqualToString:self.paintMode ?: @""])
+                  : [kind isEqualToString:self.armedKind ?: @""];
         [self styleToolButton:b on:on];
     }
 }
@@ -373,6 +379,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [[self.levelSlider.widthAnchor constraintEqualToConstant:220] setActive:YES];
     self.levelLabel = MRLabel(@"");
     [self updateLevelLabel];
+    self.brushButton = [self toolButton:@"Brush" kind:@"brush" action:@selector(toggleBrush:)];
     self.eraserButton = [self toolButton:@"Eraser" kind:@"eraser" action:@selector(toggleEraser:)];
     NSInteger radius = [d integerForKey:MRKeyEraser];
     NSArray *radii = @[@1, @2, @3, @5];
@@ -394,7 +401,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         MRRow(@[[self toolButton:@"Draw 3 Lines" kind:MRKindLines action:@selector(armLines:)],
                 [self toolButton:@"Place Seeds" kind:MRKindSeed action:@selector(armSeeds:)]]),
         MRRow(@[self.levelLabel, self.levelSlider]),
-        MRRow(@[self.eraserButton, self.eraserPopup, MRButton(@"Undo Erase", self, @selector(undoErase:))]),
+        MRRow(@[self.brushButton, self.eraserButton, self.eraserPopup, MRButton(@"Undo Stroke", self, @selector(undoErase:))]),
         MRHeading(@"3. Cerebellar peduncles"),
         MRLabel(@"MCP: on a parasagittal image, a line from the upper to the lower border, both sides. "
                 @"SCP: on the oblique coronal images (parallel to the blue floor line), a line from the medial to the "
@@ -1264,19 +1271,29 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
         }
 }
 
-- (void)toggleEraser:(id)sender
+- (void)toggleEraser:(id)sender { [self togglePaint:@"eraser"]; }
+- (void)toggleBrush:(id)sender { [self togglePaint:@"brush"]; }
+
+// The Brush adds pixels to the region where its stroke starts, never past that region's lines;
+// the Eraser removes pixels from both regions. Clicking the active one again stops it.
+- (void)togglePaint:(NSString *)mode
 {
     dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
-    if (self.eraserMonitor) { [self stopEraser]; return; }
-    if (![self needSession]) { [self updateToolButtons]; return; }
-    [self disarm:nil];
-    [self.sagViewer setROIToolTag:tWL];                    // no ROI tool under the eraser
-    __weak MRPIController *weakSelf = self;
-    self.eraserMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
-                                                               handler:^NSEvent *(NSEvent *e) { return [weakSelf eraserEvent:e]; }];
+    if (self.eraserMonitor && [self.paintMode isEqualToString:mode]) { [self stopEraser]; return; }
+    if (!self.eraserMonitor) {
+        if (![self needSession]) { [self updateToolButtons]; return; }
+        [self disarm:nil];
+        __weak MRPIController *weakSelf = self;
+        self.eraserMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
+                                                                   handler:^NSEvent *(NSEvent *e) { return [weakSelf eraserEvent:e]; }];
+    }
+    self.paintMode = mode;
+    [self.sagViewer setROIToolTag:tWL];                    // no ROI tool under the brush or eraser
     [self updateToolButtons];
     [[self.sagViewer window] makeKeyAndOrderFront:nil];
-    [self.armedLabel setStringValue:@"Erasing: drag over the pons or midbrain on the midsagittal image to remove pixels. Click “Eraser” again to stop."];
+    [self.armedLabel setStringValue:[mode isEqualToString:@"brush"]
+        ? @"Painting: drag inside the pons or the midbrain to add pixels (the stroke stays within that region's lines). Click “Brush” again to stop."
+        : @"Erasing: drag over the pons or midbrain on the midsagittal image to remove pixels. Click “Eraser” again to stop."];
 }
 
 - (void)stopEraser
@@ -1286,7 +1303,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     if (self.stroking) [self rebuildErasedROIs];
     self.stroking = NO;
     [self updateToolButtons];
-    if ([[self.armedLabel stringValue] hasPrefix:@"Erasing"]) [self.armedLabel setStringValue:@""];
+    if ([[self.armedLabel stringValue] hasPrefix:@"Erasing"] || [[self.armedLabel stringValue] hasPrefix:@"Painting"]) [self.armedLabel setStringValue:@""];
 }
 
 - (NSEvent *)eraserEvent:(NSEvent *)e
@@ -1295,11 +1312,11 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     DCMView *view = [v imageView];
     if (!v || !view || [e window] != [view window]) return e;
     NSPoint vp = [view convertPoint:[e locationInWindow] fromView:nil];
+    NSPoint ip = [view ConvertFromNSView2GL:vp];
     if ([e type] == NSEventTypeLeftMouseDown) {
-        if (!NSPointInRect(vp, [view bounds]) || ![self beginStroke]) return e;
+        if (!NSPointInRect(vp, [view bounds]) || ![self beginStrokeAt:ip]) return e;
     }
     if (!self.stroking) return e;
-    NSPoint ip = [view ConvertFromNSView2GL:vp];
     [self eraseFrom:[e type] == NSEventTypeLeftMouseDown ? ip : self.lastErasePoint to:ip];
     self.lastErasePoint = ip;
     CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
@@ -1310,12 +1327,14 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
         self.lastEraseRebuild = now;
         [self rebuildErasedROIs];
     }
-    return nil;   // the viewer does not see the eraser's clicks
+    return nil;   // the viewer does not see the brush's or eraser's clicks
 }
 
-// Starts a stroke on the current image, if it holds the grown regions.
-- (BOOL)beginStroke
+// Starts a stroke on the current image: the eraser needs a grown region there; the brush needs
+// the 3 lines there and a start between them, which picks the region it paints.
+- (BOOL)beginStrokeAt:(NSPoint)start
 {
+    BOOL brush = [self.paintMode isEqualToString:@"brush"];
     ViewerController *v = self.sagViewer;
     long cur = [[v imageView] curImage];
     NSArray *perSlice = [v roiList:0], *pixList = [v pixList:0];
@@ -1329,7 +1348,24 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
         if ([[r name] isEqualToString:MRNamePons]) { MRMaskFromBrush(r, [pons mutableBytes], w, h); found = YES; }
         else if ([[r name] isEqualToString:MRNameMidbrain]) { MRMaskFromBrush(r, [mid mutableBytes], w, h); found = YES; }
     }
-    if (!found) {
+    if (brush) {
+        if (![self linesOn:pix upper:&_paintUpper lower:&_paintLower top:&_paintTop]) {
+            [self setStatus:@"The brush works on the image with the 3 lines: scroll to it."];
+            return NO;
+        }
+        MRImage im = MRImageOfPix(pix);
+        MRPt p0 = {start.x, start.y};
+        self.paintRegion = MRClassifySeed(&im, p0, _paintUpper, _paintLower, _paintTop);
+        if (!self.paintRegion) {
+            [self setStatus:@"Start the brush stroke inside the pons or the midbrain, between the lines."];
+            return NO;
+        }
+        // The painted region's ROI gets a texture covering the whole image once, so that the
+        // stroke can then update it in place however far it reaches.
+        NSMutableArray *list = [perSlice objectAtIndex:(NSUInteger)cur];
+        if (self.paintRegion == 1) [self replaceFull:[pons bytes] named:MRNamePons color:MRColor(255, 60, 60) pix:pix list:list];
+        else [self replaceFull:[mid bytes] named:MRNameMidbrain color:MRColor(255, 170, 0) pix:pix list:list];
+    } else if (!found) {
         [self setStatus:@"Nothing to erase on this image: the eraser works on the grown pons and midbrain of the midsagittal image."];
         return NO;
     }
@@ -1354,14 +1390,24 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     int steps = MAX(1, (int)ceil(len / (0.3 * MIN(sx, sy))));
     unsigned char *m1 = [self.ponsMask mutableBytes], *m2 = [self.midbrainMask mutableBytes];
     long rx = (long)ceil(rmm / sx) + 1, ry = (long)ceil(rmm / sy) + 1;
+    BOOL brush = [self.paintMode isEqualToString:@"brush"];
+    int region = self.paintRegion;
+    unsigned char *target = region == 1 ? m1 : m2;
+    MRImage im = MRImageOfPix(pix);
     for (int i = 0; i <= steps; i++) {
         double t = (double)i / steps, cx = a.x + (b.x - a.x) * t, cy = a.y + (b.y - a.y) * t;
         for (long y = (long)floor(cy) - ry; y <= (long)floor(cy) + ry; y++)
             for (long x = (long)floor(cx) - rx; x <= (long)floor(cx) + rx; x++) {
                 if (x < 0 || y < 0 || x >= w || y >= h) continue;
                 if (hypot((x + 0.5 - cx) * sx, (y + 0.5 - cy) * sy) > rmm) continue;
-                m1[y * w + x] = 0;
-                m2[y * w + x] = 0;
+                if (brush) {
+                    if (target[y * w + x]) continue;
+                    MRPt q = {x + 0.5, y + 0.5};
+                    if (MRClassifySeed(&im, q, _paintUpper, _paintLower, _paintTop) == region) target[y * w + x] = 1;
+                } else {
+                    m1[y * w + x] = 0;
+                    m2[y * w + x] = 0;
+                }
             }
     }
 }
@@ -1384,6 +1430,27 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     [self putMask:mid named:MRNameMidbrain color:MRColor(255, 170, 0) pix:pix list:list];
     [v needsDisplayUpdate];
     [self scheduleResults];
+}
+
+// Replaces the region's ROI with one whose texture covers the whole image (once, at the start of a
+// brush stroke); nothing if the region is empty and has no ROI.
+- (void)replaceFull:(const unsigned char *)mask named:(NSString *)name color:(RGBColor)color pix:(DCMPix *)pix list:(NSMutableArray *)list
+{
+    NSIndexSet *old = [list indexesOfObjectsPassingTest:^BOOL(ROI *r, NSUInteger i, BOOL *stop) {
+        return [[r name] isEqualToString:name] && ([r type] == tPlain || [r type] == tCPolygon);
+    }];
+    long w = [pix pwidth], h = [pix pheight];
+    unsigned char *full = (unsigned char *)calloc((size_t)(w * h), 1);
+    memcpy(full, mask, (size_t)(w * h));
+    full[0] = 1;                                   // never empty: one corner pixel, taken out below
+    ROI *r = [self brushFromMask:full pix:pix name:name color:color];
+    free(full);
+    if (!r) return;
+    unsigned char *t = (unsigned char *)malloc((size_t)(w * h));
+    for (long p = 0; p < w * h; p++) t[p] = mask[p] ? 255 : 0;
+    [r setTexture:t width:(int)w height:(int)h];   // full-size texture at (0, 0); takes ownership of t
+    MRRemoveFromListOf(list, old, self.sagViewer);
+    [list addObject:r];
 }
 
 // The region's brush ROI on this image shows the mask: updated in place when possible (no ROI is
@@ -1414,7 +1481,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     self.erasePix = self.undoPix;
     [self replaceRegionsOn:self.undoPix pons:[self.undoPons bytes] midbrain:[self.undoMidbrain bytes]];
     self.undoPons = self.undoMidbrain = nil;
-    [self setStatus:@"Last eraser stroke undone."];
+    [self setStatus:@"Last brush or eraser stroke undone."];
 }
 
 #pragma mark Steps 3–4: lines

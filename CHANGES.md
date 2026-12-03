@@ -1,5 +1,9 @@
 # Changes
 
+## 1.1 (4 December 2026)
+- Brush next to the Eraser: adds pixels to the pons or the midbrain (the region where the stroke
+  starts), never past that region's lines. "Undo Stroke" undoes either.
+
 ## 1.0 (2 December 2026)
 - First version: midline by symmetry, sagittal / oblique coronal (SCP) / axial (AC–PC)
   reformats, pons and midbrain grown as brush ROIs from two seeds, limited by three user-drawn lines, with a threshold slider (re-grown when a line, seed or the threshold changes), built-in eraser with undo, no labels on the step-2 ROIs, floor of the fourth ventricle,

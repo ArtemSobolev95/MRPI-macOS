@@ -42,7 +42,8 @@ MRPI (Parkinsonism Index). In the panel:
    (through the inferior pontine notch) and the top of the midbrain tegmentum. Then click a seed
    in the pons and one in the midbrain: each grows as a brush ROI (pons red, midbrain orange)
    and never crosses the lines. Moving a line, a seed or the threshold slider grows them again;
-   correct with the plugin's Eraser (drag over the image; "Undo Erase" takes back a stroke).
+   correct with the plugin's Brush (adds to the region where the stroke starts, within its
+   lines) and Eraser; "Undo Stroke" takes back a stroke.
    If the midbrain includes the tectal plate or a
    mammillary body, raise the threshold until they drop out. The blue line is the floor of
    the fourth ventricle.
