@@ -172,7 +172,7 @@ static void testBrainstem(double angleDeg)
     MRLine limits[3] = {upper, lower, top};
     char msg[200];
     double thr;
-    long n = MRGrowLimited(&im, ponsSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
+    long n = MRGrowLimited(&im, ponsSeed, limits, 3, -1, 0.5, mask, &thr, msg, sizeof msg);
     double ponsArea = n * sp * sp, ponsTrue = M_PI * 14 * 13;
     CHECK(fabs(ponsArea - ponsTrue) / ponsTrue < 0.05, "pons grown between the lines: %.0f mm² ≈ %.0f (cerebellum and velum excluded)", ponsArea, ponsTrue);
     MRLine fl;
@@ -187,43 +187,64 @@ static void testBrainstem(double angleDeg)
     CHECK(fabs(MRPolygonArea(pts, np) - n) < 1e-6, "mask outline matches its pixel count");
     free(pts);
 
-    n = MRGrowLimited(&im, midSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
+    n = MRGrowLimited(&im, midSeed, limits, 3, -1, 0.5, mask, &thr, msg, sizeof msg);
     double midArea = n * sp * sp, midTrue = 16.0 * 13;
     if (!gLeaky) CHECK(fabs(midArea - midTrue) / midTrue < 0.10, "midbrain grown below the top line: %.0f mm² ≈ %.0f (tectum excluded)", midArea, midTrue);
 
     // Without the top line the midbrain leaks into the diencephalon: the lines do the limiting.
-    n = MRGrowLimited(&im, midSeed, limits, 2, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
+    n = MRGrowLimited(&im, midSeed, limits, 2, -1, 0.5, mask, &thr, msg, sizeof msg);
     CHECK(n * sp * sp > 1.5 * midTrue, "without the top line the midbrain would leak (%.0f mm²)", n * sp * sp);
 
     // A higher threshold shrinks the region (partial-volume border pixels drop out).
-    long nLow = MRGrowLimited(&im, ponsSeed, limits, 3, NULL, 0, 0.3, mask, &thr, msg, sizeof msg);
-    long nHigh = MRGrowLimited(&im, ponsSeed, limits, 3, NULL, 0, 0.8, mask, &thr, msg, sizeof msg);
+    long nLow = MRGrowLimited(&im, ponsSeed, limits, 3, -1, 0.3, mask, &thr, msg, sizeof msg);
+    long nHigh = MRGrowLimited(&im, ponsSeed, limits, 3, -1, 0.8, mask, &thr, msg, sizeof msg);
     CHECK(nHigh < nLow, "threshold slider: %ld px at 30 %% > %ld px at 80 %%", nLow, nHigh);
 
-    // Leaks into the tectum and a mammillary body, and the cut lines that stop them.
-    if (gLeaky) {
-        n = MRGrowLimited(&im, midSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
-        CHECK(n * sp * sp > midTrue * 1.3, "leaky midbrain without cut lines: %.0f mm² (includes tectum and mammillary body)", n * sp * sp);
-        double c[4][2] = {{85.5, 75}, {85.5, 88}, {66.5, 73}, {66.5, 80}};   // along the aqueduct; behind the mammillary body
-        MRLine cuts[2];
-        for (int i = 0; i < 2; i++) {
-            double ax, ay, bx, by;
-            rot(c[2 * i][0], c[2 * i][1], &ax, &ay); rot(c[2 * i + 1][0], c[2 * i + 1][1], &bx, &by);
-            cuts[i].a.x = ax / sp; cuts[i].a.y = ay / sp; cuts[i].b.x = bx / sp; cuts[i].b.y = by / sp;
-        }
-        n = MRGrowLimited(&im, midSeed, limits, 3, cuts, 2, 0.5, mask, &thr, msg, sizeof msg);
-        // The true tegmentum now spans x 68–84 minus what the cuts take at its edges.
-        CHECK(fabs(n * sp * sp - midTrue) / midTrue < 0.15, "with 2 cut lines: %.0f mm² ≈ %.0f", n * sp * sp, midTrue);
-        long np2 = MRGrowLimited(&im, ponsSeed, limits, 3, cuts, 2, 0.5, mask, &thr, msg, sizeof msg);
-        CHECK(fabs(np2 * sp * sp - ponsTrue) / ponsTrue < 0.05, "cut lines leave the pons alone: %.0f mm²", np2 * sp * sp);
-    }
+    // Finite lines (3 mm past their ends) give the same regions here: CSF separates them beyond.
+    n = MRGrowLimited(&im, ponsSeed, limits, 3, 3.0, 0.5, mask, &thr, msg, sizeof msg);
+    CHECK(fabs(n * sp * sp - ponsTrue) / ponsTrue < 0.05, "pons with finite lines: %.0f mm²", n * sp * sp);
+    n = MRGrowLimited(&im, midSeed, limits, 3, 3.0, 0.5, mask, &thr, msg, sizeof msg);
+    if (!gLeaky) CHECK(fabs(n * sp * sp - midTrue) / midTrue < 0.10, "midbrain with finite lines: %.0f mm²", n * sp * sp);
 
     // A seed in CSF is refused.
     MRPt csfSeed = {P[0].x - 6 / sp, P[0].y + 6 / sp};
-    n = MRGrowLimited(&im, csfSeed, limits, 3, NULL, 0, 0.5, mask, &thr, msg, sizeof msg);
+    n = MRGrowLimited(&im, csfSeed, limits, 3, -1, 0.5, mask, &thr, msg, sizeof msg);
     CHECK(n == 0 && strlen(msg) > 0, "seed in CSF refused: %s", msg);
     free(mask);
     free(img);
+}
+
+// A line drawn across part of a block: as an infinite line it cuts off what lies beyond its end
+// (the front of the pons beyond the superior pontine notch, in the real case); as a finite line it
+// does not.
+static void testFiniteLines(void)
+{
+    long w = 120, h = 120;
+    double sp = 0.5;
+    float *img = malloc(sizeof(float) * w * h);
+    for (long y = 0; y < h; y++)
+        for (long x = 0; x < w; x++) {
+            double xm = (x + 0.5) * sp, ym = (y + 0.5) * sp;
+            // Tissue: a 30 × 30 mm block, with a CSF notch from the left edge to x = 12 mm along y = 15 mm.
+            int in = xm >= 10 && xm <= 40 && ym >= 10 && ym <= 40 && !(xm < 22 && fabs(ym - 15) < 1.0);
+            img[y * w + x] = (float)(in ? 600 : 100) + 8 * gauss();
+        }
+    MRImage im = {img, w, h, sp, sp};
+    // A tilted line from the end of the notch (22, 15) to (40, 5): extended to the left, it falls
+    // through the tissue below the notch.
+    MRLine line = {{22 / sp, 15 / sp}, {40 / sp, 5 / sp}};
+    MRPt seed = {30 / sp, 30 / sp};
+    unsigned char *mask = malloc(w * h);
+    char msg[200]; double thr;
+    long inf = MRGrowLimited(&im, seed, &line, 1, -1, 0.5, mask, &thr, msg, sizeof msg);
+    long fin = MRGrowLimited(&im, seed, &line, 1, 3.0, 0.5, mask, &thr, msg, sizeof msg);
+    // Tissue below the notch and the line: x 10–40, y from the notch/line down to 40.
+    CHECK((fin - inf) * sp * sp > 25, "finite line keeps tissue beyond its end: %.0f mm² vs %.0f mm² as an infinite line", fin * sp * sp, inf * sp * sp);
+    MRPt above = {35 / sp, 6 / sp};
+    CHECK(MRSegmentSide(&im, line, 3.0, above) == -MRSegmentSide(&im, line, 3.0, seed), "points across the line are on opposite sides");
+    MRPt beyond = {12 / sp, 18 / sp};
+    CHECK(MRSegmentSide(&im, line, 3.0, beyond) == 0, "a point 10 mm beyond the line's end is not limited");
+    free(mask); free(img);
 }
 
 static void testSnap(void)
@@ -275,9 +296,7 @@ int main(void)
     testBrainstem(0);
     testBrainstem(20);
     testBrainstem(-15);
-    gLeaky = 1;
-    testBrainstem(0);
-    testBrainstem(12);
+    testFiniteLines();
     testMidsagittal();
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

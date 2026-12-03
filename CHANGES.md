@@ -1,8 +1,11 @@
 # Changes
 
 ## 1.1 (4 December 2026)
-- Brush next to the Eraser: adds pixels to the pons or the midbrain (the region where the stroke
-  starts), never past that region's lines. "Undo Stroke" undoes either.
+- Brush next to the Eraser: adds pixels to the pons or the midbrain (the region next to where the
+  stroke starts), never into the other region or across a line. "Undo Stroke" undoes either.
+- Fixed: the lines limited growing as if infinite, so the midbrain–pons line, extended past the
+  superior pontine notch, cut off the front of the pons. They now limit alongside themselves and
+  3 mm past their ends.
 
 ## 1.0 (2 December 2026)
 - First version: midline by symmetry, sagittal / oblique coronal (SCP) / axial (AC–PC)

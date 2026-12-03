@@ -55,13 +55,15 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    (the 2D point tool is selected for you). Each region grows from its seed as a **brush ROI**:
    pons red, midbrain orange. It grows over tissue brighter than the **threshold**, which you set
    with the slider (20–80 % of the way from CSF to the tissue at the seed, default 50 %). A region
-   **never crosses the lines**, which are treated as infinite. Bridges thinner than about 2 mm
+   **never crosses the lines** alongside them and up to 3 mm past their ends; farther out the
+   CSF separates the regions. (Extended indefinitely, the midbrain–pons line would cut through the
+   front of the pons beyond the superior pontine notch.) Bridges thinner than about 2 mm
    (the superior medullary velum, for example) are cut, holes are filled, and the tectum stays
    out behind the aqueduct. **Moving a line, a seed or the slider grows both regions again**
    once you release the mouse. Correct small errors with the plugin's **Brush** and **Eraser**
    (radius 1, 2, 3 or 5 mm), dragging over the midsagittal image:
-   - the **Brush** adds pixels to the region where the stroke starts, pons or midbrain, and never
-     paints past that region's lines;
+   - the **Brush** adds pixels to the region next to where the stroke starts (pons or midbrain,
+     within 5 mm), never into the other region or to the wrong side of a line;
    - the **Eraser** removes pixels from both regions;
    - **Undo Stroke** takes back the last stroke.
 

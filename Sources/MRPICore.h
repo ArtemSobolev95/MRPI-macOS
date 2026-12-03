@@ -101,13 +101,17 @@ typedef struct { MRPt a, b; } MRLine;
 
 /// Grows the region connected to `seed` (ROI coordinates) over pixels brighter than
 /// csf + level·(tissue − csf), where tissue is the median within 3 mm of the seed and csf the 5th
-/// percentile within 30 mm. The region never crosses a limiting line (each taken as infinite,
-/// the seed's side kept), stays within 45 mm of the seed, loses bridges thinner than about
-/// 2 mm, and has its holes filled. walls: cut lines, finite segments the region cannot cross
-/// (drawn across a leak: along the aqueduct, behind a mammillary body). mask: w·h bytes, 1 inside.
-/// Returns the pixel count (0 and a message on failure).
-long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimits, const MRLine *walls, int nWalls,
+/// percentile within 30 mm. The region never crosses a limiting line: the seed's side is kept
+/// where a pixel lies alongside the line, up to extendMM beyond either end; farther out the line
+/// does not limit (CSF does). extendMM < 0: the lines are infinite. The region stays within 45 mm
+/// of the seed, loses bridges thinner than about 2 mm and has its holes filled. mask: w·h bytes,
+/// 1 inside. Returns the pixel count (0 and a message on failure).
+long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimits, double extendMM,
                    double level, unsigned char *mask, double *thresholdOut, char *message, int messageSize);
+
+/// Side of a line (+1 or −1) a point is on, or 0 when it lies beyond the line's ends by more than
+/// extendMM (extendMM < 0: never 0).
+int MRSegmentSide(const MRImage *im, MRLine l, double extendMM, MRPt pt);
 
 /// Where a seed lies: 1 between the upper (pons–midbrain) and lower (pons–medulla) lines,
 /// 2 between the upper line and the top of the midbrain, 0 elsewhere.

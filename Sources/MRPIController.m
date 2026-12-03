@@ -65,6 +65,8 @@ static const long MRSagCount = 61, MRSagMiddle = 30;
 static const long MRSCPCount = 31, MRSCPZero = 6;
 // Axial stack: from 10 mm below to 45 mm above the AC–PC plane.
 static const long MRAxCount = 56, MRAxZero = 10;
+// How far past its ends a limiting line still limits (mm).
+static const double MRLineReach = 3.0;
 
 static RGBColor MRColor(int r, int g, int b) { RGBColor c = {(unsigned short)(r * 257), (unsigned short)(g * 257), (unsigned short)(b * 257)}; return c; }
 
@@ -186,6 +188,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 @property (strong) id eraserMonitor;                    // mouse monitor while the Brush or the Eraser is on
 @property (copy) NSString *paintMode;                    // @"brush" or @"eraser"
 @property (assign) int paintRegion;                      // brush stroke: 1 pons, 2 midbrain
+@property (assign) NSPoint paintStart;                   // where the brush stroke started
 @property (strong) NSButton *brushButton;
 @property (assign) BOOL stroking;
 @property (assign) NSPoint lastErasePoint;
@@ -1157,7 +1160,9 @@ static NSString *MRKeyOf(MRLine l)
         if (!regions[i].seed) continue;
         char msg[200] = "";
         double thr = 0;
-        long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, NULL, 0, level, mask, &thr, msg, (int)sizeof msg);
+        // The lines limit only alongside themselves (and 3 mm past their ends): extended, the
+        // midbrain–pons line would cut through the front of the pons beyond the pontine notch.
+        long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, MRLineReach, level, mask, &thr, msg, (int)sizeof msg);
         if (n <= 0) memset(mask, 0, (size_t)(w * h));             // removes the old region
         [self putMask:mask named:regions[i].name color:regions[i].color pix:pix list:list];
         if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %s", regions[i].label, msg]]; continue; }
@@ -1208,6 +1213,21 @@ static NSMutableArray *MRPointsArray(const MRPt *p, int n)
 }
 
 #pragma mark Eraser
+
+// Distance (mm) from a point to the nearest pixel of a mask, if within maxMM; else INFINITY.
+static double MRDistanceToMask(const unsigned char *mask, long w, long h, MRPt p, double sx, double sy, double maxMM)
+{
+    long rx = (long)ceil(maxMM / sx) + 1, ry = (long)ceil(maxMM / sy) + 1;
+    long cx = (long)floor(p.x), cy = (long)floor(p.y);
+    double best = INFINITY;
+    for (long y = cy - ry; y <= cy + ry; y++)
+        for (long x = cx - rx; x <= cx + rx; x++) {
+            if (x < 0 || y < 0 || x >= w || y >= h || !mask[y * w + x]) continue;
+            double d = hypot((x + 0.5 - p.x) * sx, (y + 0.5 - p.y) * sy);
+            if (d <= maxMM && d < best) best = d;
+        }
+    return best;
+}
 
 // Puts a full-image mask into an existing brush ROI without replacing the ROI object, if every
 // pixel of the mask lies inside the ROI's texture box (always true after erasing). The texture
@@ -1292,7 +1312,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     [self updateToolButtons];
     [[self.sagViewer window] makeKeyAndOrderFront:nil];
     [self.armedLabel setStringValue:[mode isEqualToString:@"brush"]
-        ? @"Painting: drag inside the pons or the midbrain to add pixels (the stroke stays within that region's lines). Click “Brush” again to stop."
+        ? @"Painting: start next to the pons or the midbrain and drag to add pixels to it (never across a line or into the other region). Click “Brush” again to stop."
         : @"Erasing: drag over the pons or midbrain on the midsagittal image to remove pixels. Click “Eraser” again to stop."];
 }
 
@@ -1355,9 +1375,14 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
         }
         MRImage im = MRImageOfPix(pix);
         MRPt p0 = {start.x, start.y};
-        self.paintRegion = MRClassifySeed(&im, p0, _paintUpper, _paintLower, _paintTop);
+        self.paintStart = start;
+        // The region next to the start of the stroke (within 5 mm), else the one the lines say.
+        double dp = MRDistanceToMask([pons bytes], w, h, p0, im.sx, im.sy, 5.0);
+        double dm = MRDistanceToMask([mid bytes], w, h, p0, im.sx, im.sy, 5.0);
+        if (isfinite(dp) || isfinite(dm)) self.paintRegion = (isfinite(dp) && (!isfinite(dm) || dp <= dm)) ? 1 : 2;
+        else self.paintRegion = MRClassifySeed(&im, p0, _paintUpper, _paintLower, _paintTop);
         if (!self.paintRegion) {
-            [self setStatus:@"Start the brush stroke inside the pons or the midbrain, between the lines."];
+            [self setStatus:@"Start the brush stroke in or next to the pons or the midbrain."];
             return NO;
         }
         // The painted region's ROI gets a texture covering the whole image once, so that the
@@ -1392,8 +1417,18 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     long rx = (long)ceil(rmm / sx) + 1, ry = (long)ceil(rmm / sy) + 1;
     BOOL brush = [self.paintMode isEqualToString:@"brush"];
     int region = self.paintRegion;
-    unsigned char *target = region == 1 ? m1 : m2;
+    unsigned char *target = region == 1 ? m1 : m2, *other = region == 1 ? m2 : m1;
     MRImage im = MRImageOfPix(pix);
+    MRLine lines[3] = {_paintUpper, _paintLower, _paintTop};
+    // The allowed side of each line is the region's own: for the pons, the side of the upper
+    // line facing the lower one and the sides of the lower and top lines facing the upper one;
+    // for the midbrain, the side of the upper line facing the top line, and so on.
+    MRPt mu = {(_paintUpper.a.x + _paintUpper.b.x) / 2, (_paintUpper.a.y + _paintUpper.b.y) / 2};
+    MRPt ml = {(_paintLower.a.x + _paintLower.b.x) / 2, (_paintLower.a.y + _paintLower.b.y) / 2};
+    MRPt mt = {(_paintTop.a.x + _paintTop.b.x) / 2, (_paintTop.a.y + _paintTop.b.y) / 2};
+    int ref[3] = {MRSegmentSide(&im, _paintUpper, -1, region == 1 ? ml : mt),
+                  MRSegmentSide(&im, _paintLower, -1, mu),
+                  MRSegmentSide(&im, _paintTop, -1, mu)};
     for (int i = 0; i <= steps; i++) {
         double t = (double)i / steps, cx = a.x + (b.x - a.x) * t, cy = a.y + (b.y - a.y) * t;
         for (long y = (long)floor(cy) - ry; y <= (long)floor(cy) + ry; y++)
@@ -1401,9 +1436,15 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
                 if (x < 0 || y < 0 || x >= w || y >= h) continue;
                 if (hypot((x + 0.5 - cx) * sx, (y + 0.5 - cy) * sy) > rmm) continue;
                 if (brush) {
-                    if (target[y * w + x]) continue;
+                    // Not into the other region, and not to the wrong side of a line alongside it.
+                    if (target[y * w + x] || other[y * w + x]) continue;
                     MRPt q = {x + 0.5, y + 0.5};
-                    if (MRClassifySeed(&im, q, _paintUpper, _paintLower, _paintTop) == region) target[y * w + x] = 1;
+                    BOOL ok = YES;
+                    for (int k = 0; k < 3 && ok; k++) {
+                        int sq = MRSegmentSide(&im, lines[k], MRLineReach, q);
+                        if (sq != 0 && sq != ref[k]) ok = NO;
+                    }
+                    if (ok) target[y * w + x] = 1;
                 } else {
                     m1[y * w + x] = 0;
                     m2[y * w + x] = 0;
