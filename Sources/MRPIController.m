@@ -29,6 +29,7 @@
 // What the user is asked to draw next.
 static NSString *const MRKindLines = @"lines";
 static NSString *const MRKindSeed = @"seed";
+static NSString *const MRKindTop = @"top";
 static NSString *const MRKindMCP = @"MCP";
 static NSString *const MRKindSCP = @"SCP";
 static NSString *const MRKindACPC = @"AC-PC";
@@ -39,7 +40,7 @@ static NSString *const MRKindFH = @"FH";
 static NSString *const MRNameUpper = @"MRPI pons–midbrain";
 static NSString *const MRNameLower = @"MRPI pons–medulla";
 static NSString *const MRNameTop = @"MRPI midbrain top";
-static NSString *const MRNameLinePrefix = @"MRPI line ";       // while the 3 lines are drawn
+static NSString *const MRNameLinePrefix = @"MRPI line ";       // while the 2 lines are drawn
 static NSString *const MRNameSeedPons = @"MRPI seed pons";
 static NSString *const MRNameSeedMidbrain = @"MRPI seed midbrain";
 static NSString *const MRKeyLevel = @"MRPIGrowLevel";           // threshold, % of the way from CSF to tissue
@@ -161,6 +162,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
     MRMidPlane _mid;
     MRMeasures _measures;
     MRLine _paintUpper, _paintLower, _paintTop;   // the lines a brush stroke stays within
+    BOOL _paintHasTop;
 }
 @property (strong) ViewerController *candidate;          // the viewer the panel was opened on
 @property (strong) ViewerController *target;             // the viewer whose series becomes the sagittal images
@@ -396,13 +398,14 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
                 @"aligned to the midline; the middle image is the midsagittal plane."),
         MRRow(@[self.midlinePopup, self.startButton]),
         MRHeading(@"2. Pons and midbrain (midsagittal image)"),
-        MRLabel(@"Draw 3 lines across the brainstem, in any order: midbrain–pons (superior pontine notch to the "
-                @"inferior edge of the quadrigeminal plate), pons–medulla (through the inferior pontine notch), and the "
-                @"top of the midbrain tegmentum. Then click a seed in the pons and one in the midbrain: each grows as a "
-                @"brush ROI and never crosses the lines. Moving a line, a seed or the threshold grows them again; "
-                @"touch up with the brush and eraser."),
-        MRRow(@[[self toolButton:@"Draw 3 Lines" kind:MRKindLines action:@selector(armLines:)],
-                [self toolButton:@"Place Seeds" kind:MRKindSeed action:@selector(armSeeds:)]]),
+        MRLabel(@"Draw 2 lines across the brainstem, in either order: midbrain–pons (superior pontine notch to the "
+                @"inferior edge of the quadrigeminal plate) and pons–medulla (through the inferior pontine notch). Then click "
+                @"a seed in the pons and one in the midbrain: each grows as a brush ROI up to the CSF, never across a line. "
+                @"Only if the midbrain grows up into the diencephalon, add the optional top line. Moving a line, a seed or "
+                @"the threshold grows them again."),
+        MRRow(@[[self toolButton:@"Draw 2 Lines" kind:MRKindLines action:@selector(armLines:)],
+                [self toolButton:@"Place Seeds" kind:MRKindSeed action:@selector(armSeeds:)],
+                [self toolButton:@"Top Line (optional)" kind:MRKindTop action:@selector(armTop:)]]),
         MRRow(@[self.levelLabel, self.levelSlider]),
         MRRow(@[self.brushButton, self.eraserButton, self.eraserPopup, MRButton(@"Undo Stroke", self, @selector(undoErase:))]),
         MRHeading(@"3. Cerebellar peduncles"),
@@ -689,7 +692,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     NSString *how = isfinite(_mid.score) ? [NSString stringWithFormat:@"Midline found (symmetry %.2f).", _mid.score] : @"Midline: the image you showed.";
     BOOL here = v == self.target;
     [self setStatus:[NSString stringWithFormat:@"%@ %@ %ld sagittal images 1 mm apart, on the middle one: the midsagittal plane. "
-                     @"If a neighbouring image shows the aqueduct better, scroll to it; then draw the 3 lines.%@",
+                     @"If a neighbouring image shows the aqueduct better, scroll to it; then draw the 2 lines.%@",
                      how, here ? @"This window now shows" : @"A new window shows", MRSagCount,
                      here ? @" (To see the original series again, open it from the database.)" : @""]];
     [self armLines:nil];
@@ -736,13 +739,22 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     [self.sagViewer needsDisplayUpdate];
     [self scheduleResults];
     [self arm:MRKindLines viewer:self.sagViewer
-      message:@"Drawing: 3 lines across the brainstem — midbrain–pons, pons–medulla, top of the midbrain (any order)."];
+      message:@"Drawing: 2 lines across the brainstem — midbrain–pons and pons–medulla (either order)."];
 }
 
 - (NSArray *)step2Names
 {
-    return @[MRNameUpper, MRNameLower, MRNameTop, [MRNameLinePrefix stringByAppendingString:@"1"], [MRNameLinePrefix stringByAppendingString:@"2"],
+    return @[MRNameUpper, MRNameLower, MRNameTop, [MRNameLinePrefix stringByAppendingString:@"1"],
              MRNameSeedPons, MRNameSeedMidbrain, MRNamePons, MRNameMidbrain, MRNameFloor];
+}
+
+- (void)armTop:(id)sender
+{
+    if (sender && [self.armedKind isEqualToString:MRKindTop]) { [self disarm:nil]; return; }
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
+    if (![self needSession]) return;
+    [self arm:MRKindTop viewer:self.sagViewer
+      message:@"Drawing: the top of the midbrain tegmentum, across the brainstem (it replaces an earlier top line; delete it to go without)."];
 }
 
 - (void)armSeeds:(id)sender
@@ -936,7 +948,11 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)roiRemoved:(NSNotification *)note
 {
-    if (self.hasSession) [self scheduleResults];
+    if (!self.hasSession) return;
+    [self scheduleResults];
+    // A deleted top line (or seed) changes what is grown; growRegions does nothing unless the
+    // lines, seeds or threshold differ from the last growing, so the plugin's own removals are no-ops.
+    [self scheduleRegrow];
 }
 
 // A ROI the user has started to draw while a kind is armed: watch it until it is finished.
@@ -970,6 +986,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
             [self.watched removeObject:r];
             if ([kind isEqualToString:MRKindLines]) [self adoptLine:r pix:pix];
             else if ([kind isEqualToString:MRKindSeed]) [self adoptSeed:r pix:pix];
+            else if ([kind isEqualToString:MRKindTop]) [self adoptTop:r];
             else [self finishLine:r kind:kind pix:pix viewer:v];
         } else if (tries < 3000) {
             [self poll:r kind:kind viewer:v tries:tries + 1];
@@ -994,55 +1011,60 @@ static MRPt MRSeedOf(ROI *point)
     return q;
 }
 
-// Lines 1 and 2 are kept as "MRPI line n"; the 3rd one completes the set, and the three are named
-// by height: the highest is the top of the midbrain, then midbrain–pons, then pons–medulla.
+// The first line is kept as "MRPI line 1"; the second completes the pair, and the two are named
+// by height: the higher is midbrain–pons, the lower pons–medulla.
 - (void)adoptLine:(ROI *)line pix:(DCMPix *)pix
 {
     ViewerController *v = self.sagViewer;
-    NSMutableArray *lines = [NSMutableArray array];
-    for (NSString *k in @[@"1", @"2"]) {
-        ROI *r = nil; DCMPix *p = nil;
-        [self findROINamed:[MRNameLinePrefix stringByAppendingString:k] inViewer:v roi:&r pix:&p list:NULL];
-        if (r && p == pix) [lines addObject:r];
-    }
+    ROI *first = nil; DCMPix *firstPix = nil;
+    [self findROINamed:[MRNameLinePrefix stringByAppendingString:@"1"] inViewer:v roi:&first pix:&firstPix list:NULL];
     [line setColor:MRColor(255, 255, 0)];
     [line setThickness:1.5];
     [line setDisplayTextualData:NO];        // no length label: the lines are limits, not measurements
-    if ([lines count] < 2) {
-        [line setName:[MRNameLinePrefix stringByAppendingFormat:@"%lu", (unsigned long)[lines count] + 1]];
+    if (!first || firstPix != pix) {
+        [self removeROIsNamed:@[[MRNameLinePrefix stringByAppendingString:@"1"]] fromViewer:v];
+        [line setName:[MRNameLinePrefix stringByAppendingString:@"1"]];
         [v needsDisplayUpdate];
-        [self.armedLabel setStringValue:[NSString stringWithFormat:@"Drawing: line %lu of 3.", (unsigned long)[lines count] + 2]];
+        [self.armedLabel setStringValue:@"Drawing: line 2 of 2."];
         return;
     }
-    [lines addObject:line];
     MRPlane pl = MRPlaneOfPix(pix);
-    [lines sortUsingComparator:^NSComparisonResult(ROI *a, ROI *b) {
-        MRLine la = MRLineOf(a), lb = MRLineOf(b);
-        double za = MRPlaneTo3D(&pl, (MRPt){(la.a.x + la.b.x) / 2, (la.a.y + la.b.y) / 2}).z;
-        double zb = MRPlaneTo3D(&pl, (MRPt){(lb.a.x + lb.b.x) / 2, (lb.a.y + lb.b.y) / 2}).z;
-        return za > zb ? NSOrderedAscending : za < zb ? NSOrderedDescending : NSOrderedSame;   // highest first
-    }];
-    ROI *topLine = lines[0], *upperLine = lines[1], *lowerLine = lines[2];
-    [topLine setName:MRNameTop];
+    MRLine la = MRLineOf(first), lb = MRLineOf(line);
+    double za = MRPlaneTo3D(&pl, (MRPt){(la.a.x + la.b.x) / 2, (la.a.y + la.b.y) / 2}).z;
+    double zb = MRPlaneTo3D(&pl, (MRPt){(lb.a.x + lb.b.x) / 2, (lb.a.y + lb.b.y) / 2}).z;
+    ROI *upperLine = za >= zb ? first : line, *lowerLine = za >= zb ? line : first;
     [upperLine setName:MRNameUpper];
     [lowerLine setName:MRNameLower];
-    [topLine setColor:MRColor(255, 255, 160)];
     [v needsDisplayUpdate];
     [self armSeeds:nil];
-    [self setStatus:@"Lines set: the highest is the top of the midbrain, the middle one midbrain–pons, the lowest pons–medulla. "
-                    @"Now click a seed in the pons and one in the midbrain."];
+    [self setStatus:@"Lines set: the higher is midbrain–pons, the lower pons–medulla. Now click a seed in the pons and one in the midbrain."];
 }
 
-- (BOOL)linesOn:(DCMPix *)pix upper:(MRLine *)upper lower:(MRLine *)lower top:(MRLine *)top
+- (void)adoptTop:(ROI *)line
+{
+    [self removeROIsNamed:@[MRNameTop] fromViewer:self.sagViewer];
+    [line setName:MRNameTop];
+    [line setColor:MRColor(255, 255, 160)];
+    [line setThickness:1.5];
+    [line setDisplayTextualData:NO];
+    [self disarm:nil];
+    [self.sagViewer needsDisplayUpdate];
+    [self growRegions:NO];
+}
+
+// The two borders on this image (required) and the optional top line (*hasTop).
+- (BOOL)linesOn:(DCMPix *)pix upper:(MRLine *)upper lower:(MRLine *)lower top:(MRLine *)top hasTop:(BOOL *)hasTop
 {
     ROI *u = nil, *l = nil, *t = nil;
     DCMPix *pu = nil, *pl = nil, *pt = nil;
     [self findROINamed:MRNameUpper inViewer:self.sagViewer roi:&u pix:&pu list:NULL];
     [self findROINamed:MRNameLower inViewer:self.sagViewer roi:&l pix:&pl list:NULL];
     [self findROINamed:MRNameTop inViewer:self.sagViewer roi:&t pix:&pt list:NULL];
-    if (!u || !l || !t || pu != pix || pl != pix || pt != pix) return NO;
-    if ([[u points] count] < 2 || [[l points] count] < 2 || [[t points] count] < 2) return NO;
-    *upper = MRLineOf(u); *lower = MRLineOf(l); *top = MRLineOf(t);
+    if (!u || !l || pu != pix || pl != pix) return NO;
+    if ([[u points] count] < 2 || [[l points] count] < 2) return NO;
+    *upper = MRLineOf(u); *lower = MRLineOf(l);
+    *hasTop = t && pt == pix && [[t points] count] >= 2;
+    if (*hasTop) *top = MRLineOf(t);
     return YES;
 }
 
@@ -1059,13 +1081,14 @@ static MRPt MRSeedOf(ROI *point)
 {
     ViewerController *v = self.sagViewer;
     MRLine upper, lower, top;
-    if (![self linesOn:pix upper:&upper lower:&lower top:&top]) {
+    BOOL hasTop = NO;
+    if (![self linesOn:pix upper:&upper lower:&lower top:&top hasTop:&hasTop]) {
         [self removeROI:point fromViewer:v];
-        [self setStatus:@"Draw the 3 lines on this image first (“Draw 3 Lines”), then place the seeds on the same image."];
+        [self setStatus:@"Draw the 2 lines on this image first (“Draw 2 Lines”), then place the seeds on the same image."];
         NSBeep(); return;
     }
     MRImage im = MRImageOfPix(pix);
-    int region = MRClassifySeed(&im, MRSeedOf(point), upper, lower, top);
+    int region = MRClassifySeed(&im, MRSeedOf(point), upper, lower, hasTop ? &top : NULL);
     if (!region) {
         [self removeROI:point fromViewer:v];
         [self setStatus:@"That seed is outside the pons and the midbrain: click between the lines."];
@@ -1132,16 +1155,17 @@ static NSString *MRKeyOf(MRLine l)
     if (!ponsSeed) { pix = midPix; list = midList; }
     if (!pix || !list || ![pix fImage] || (ponsSeed && midSeed && midPix != pix)) return;
     MRLine upper, lower, top;
-    if (![self linesOn:pix upper:&upper lower:&lower top:&top]) return;
+    BOOL hasTop = NO;
+    if (![self linesOn:pix upper:&upper lower:&lower top:&top hasTop:&hasTop]) return;
     double level = round([self.levelSlider doubleValue]) / 100.0;
-    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%.2f", MRKeyOf(upper), MRKeyOf(lower), MRKeyOf(top),
+    NSString *key = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%.2f", MRKeyOf(upper), MRKeyOf(lower), hasTop ? MRKeyOf(top) : @"-",
                      ponsSeed ? MRKeyOf((MRLine){MRSeedOf(ponsSeed), MRSeedOf(ponsSeed)}) : @"-",
                      midSeed ? MRKeyOf((MRLine){MRSeedOf(midSeed), MRSeedOf(midSeed)}) : @"-", level];
     if (!force && [key isEqualToString:self.lastGrowKey ?: @""]) return;
     self.lastGrowKey = key;
 
     MRImage im = MRImageOfPix(pix);
-    MRLine limits[3] = {upper, lower, top};
+    MRLine limits[3] = {upper, lower, hasTop ? top : lower};
     long w = [pix pwidth], h = [pix pheight];
     unsigned char *mask = (unsigned char *)calloc((size_t)(w * h), 1);
     NSMutableArray *messages = [NSMutableArray array];
@@ -1162,7 +1186,7 @@ static NSString *MRKeyOf(MRLine l)
         double thr = 0;
         // The lines limit only alongside themselves (and 3 mm past their ends): extended, the
         // midbrain–pons line would cut through the front of the pons beyond the pontine notch.
-        long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, 3, MRLineReach, level, mask, &thr, msg, (int)sizeof msg);
+        long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, hasTop ? 3 : 2, MRLineReach, level, mask, &thr, msg, (int)sizeof msg);
         if (n <= 0) memset(mask, 0, (size_t)(w * h));             // removes the old region
         [self putMask:mask named:regions[i].name color:regions[i].color pix:pix list:list];
         if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %s", regions[i].label, msg]]; continue; }
@@ -1171,7 +1195,7 @@ static NSString *MRKeyOf(MRLine l)
         if (i == 1 && (area < 40 || area > 300)) [messages addObject:[NSString stringWithFormat:@"Midbrain area %.0f mm² is unusual: check it and the top line.", area]];
         if (i == 0) {
             MRLine fl;
-            if (MRFloorFromPons(&im, mask, upper, lower, top, &fl)) {
+            if (MRFloorFromPons(&im, mask, upper, lower, hasTop ? &top : NULL, &fl)) {
                 MRPt f[2] = {fl.a, fl.b};
                 ROI *fr = [self newROI:tMesure pix:pix viewer:v name:MRNameFloor color:MRColor(60, 140, 255)];
                 [fr setPoints:MRPointsArray(f, 2)];
@@ -1351,7 +1375,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
 }
 
 // Starts a stroke on the current image: the eraser needs a grown region there; the brush needs
-// the 3 lines there and a start between them, which picks the region it paints.
+// the 2 lines there and a start next to a region (or between the lines), which picks the region it paints.
 - (BOOL)beginStrokeAt:(NSPoint)start
 {
     BOOL brush = [self.paintMode isEqualToString:@"brush"];
@@ -1369,8 +1393,8 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
         else if ([[r name] isEqualToString:MRNameMidbrain]) { MRMaskFromBrush(r, [mid mutableBytes], w, h); found = YES; }
     }
     if (brush) {
-        if (![self linesOn:pix upper:&_paintUpper lower:&_paintLower top:&_paintTop]) {
-            [self setStatus:@"The brush works on the image with the 3 lines: scroll to it."];
+        if (![self linesOn:pix upper:&_paintUpper lower:&_paintLower top:&_paintTop hasTop:&_paintHasTop]) {
+            [self setStatus:@"The brush works on the image with the 2 lines: scroll to it."];
             return NO;
         }
         MRImage im = MRImageOfPix(pix);
@@ -1380,7 +1404,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
         double dp = MRDistanceToMask([pons bytes], w, h, p0, im.sx, im.sy, 5.0);
         double dm = MRDistanceToMask([mid bytes], w, h, p0, im.sx, im.sy, 5.0);
         if (isfinite(dp) || isfinite(dm)) self.paintRegion = (isfinite(dp) && (!isfinite(dm) || dp <= dm)) ? 1 : 2;
-        else self.paintRegion = MRClassifySeed(&im, p0, _paintUpper, _paintLower, _paintTop);
+        else self.paintRegion = MRClassifySeed(&im, p0, _paintUpper, _paintLower, _paintHasTop ? &_paintTop : NULL);
         if (!self.paintRegion) {
             [self setStatus:@"Start the brush stroke in or next to the pons or the midbrain."];
             return NO;
@@ -1425,10 +1449,10 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     // for the midbrain, the side of the upper line facing the top line, and so on.
     MRPt mu = {(_paintUpper.a.x + _paintUpper.b.x) / 2, (_paintUpper.a.y + _paintUpper.b.y) / 2};
     MRPt ml = {(_paintLower.a.x + _paintLower.b.x) / 2, (_paintLower.a.y + _paintLower.b.y) / 2};
-    MRPt mt = {(_paintTop.a.x + _paintTop.b.x) / 2, (_paintTop.a.y + _paintTop.b.y) / 2};
-    int ref[3] = {MRSegmentSide(&im, _paintUpper, -1, region == 1 ? ml : mt),
+    int nLines = _paintHasTop ? 3 : 2;
+    int ref[3] = {region == 1 ? MRSegmentSide(&im, _paintUpper, -1, ml) : -MRSegmentSide(&im, _paintUpper, -1, ml),
                   MRSegmentSide(&im, _paintLower, -1, mu),
-                  MRSegmentSide(&im, _paintTop, -1, mu)};
+                  _paintHasTop ? MRSegmentSide(&im, _paintTop, -1, mu) : 0};
     for (int i = 0; i <= steps; i++) {
         double t = (double)i / steps, cx = a.x + (b.x - a.x) * t, cy = a.y + (b.y - a.y) * t;
         for (long y = (long)floor(cy) - ry; y <= (long)floor(cy) + ry; y++)
@@ -1440,7 +1464,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
                     if (target[y * w + x] || other[y * w + x]) continue;
                     MRPt q = {x + 0.5, y + 0.5};
                     BOOL ok = YES;
-                    for (int k = 0; k < 3 && ok; k++) {
+                    for (int k = 0; k < nLines && ok; k++) {
                         int sq = MRSegmentSide(&im, lines[k], MRLineReach, q);
                         if (sq != 0 && sq != ref[k]) ok = NO;
                     }

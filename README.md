@@ -45,13 +45,16 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    again, open it from the database. If the series is also open in another window, such as MPR,
    the sagittal images open in a new window instead. If the head is straight in a sagittal
    acquisition, you can choose *Midline: the current sagittal image* instead.
-2. **Pons and midbrain: 3 lines, 2 seeds.** On the midsagittal image, draw 3 lines across the
-   brainstem with the line tool (already selected), in any order:
+2. **Pons and midbrain: 2 lines, 2 seeds.** On the midsagittal image, draw 2 lines across the
+   brainstem with the line tool (already selected), in either order:
    - **midbrain–pons**: superior pontine notch to the inferior edge of the quadrigeminal plate;
-   - **pons–medulla**: through the inferior pontine notch (by the method, parallel to the first);
-   - **top of the midbrain tegmentum**: where it meets the diencephalon.
+   - **pons–medulla**: through the inferior pontine notch (by the method, parallel to the first).
 
-   The plugin names them by height. Then click a **seed** in the pons and one in the midbrain
+   Optionally, with **Top Line (optional)**, the **top of the midbrain tegmentum**. Usually the CSF
+   of the third ventricle and interpeduncular cistern stops the midbrain by itself; add the top
+   line only if the midbrain grows up into the diencephalon. Delete it to go without.
+
+   The plugin tells the two lines apart by height. Then click a **seed** in the pons and one in the midbrain
    (the 2D point tool is selected for you). Each region grows from its seed as a **brush ROI**:
    pons red, midbrain orange. It grows over tissue brighter than the **threshold**, which you set
    with the slider (20–80 % of the way from CSF to the tissue at the seed, default 50 %). A region

@@ -538,7 +538,7 @@ long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimi
     return cnt;
 }
 
-int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, MRLine lower, MRLine top, MRLine *floorOut)
+int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, MRLine lower, const MRLine *top, MRLine *floorOut)
 {
     long w = im->w, h = im->h, n = w * h;
     MRMM p1 = MRToMM(im, upper.a), p2 = MRToMM(im, upper.b);
@@ -546,12 +546,13 @@ int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, 
     double ux = p2.x - p1.x, uy = p2.y - p1.y, len = hypot(ux, uy);
     if (len < 1.0) return 0;
     ux /= len; uy /= len;
-    MRMM la = MRToMM(im, lower.a), lb = MRToMM(im, lower.b), ta = MRToMM(im, top.a), tb = MRToMM(im, top.b);
+    MRMM la = MRToMM(im, lower.a), lb = MRToMM(im, lower.b);
+    MRMM ta = top ? MRToMM(im, top->a) : p1, tb = top ? MRToMM(im, top->b) : p2;
     MRMM lm = {(la.x + lb.x) / 2, (la.y + lb.y) / 2}, tm = {(ta.x + tb.x) / 2, (ta.y + tb.y) / 2};
     double mx = -uy, my = ux;
     if ((lm.x - p1.x) * mx + (lm.y - p1.y) * my < 0) { mx = -mx; my = -my; }
     double h3 = (lm.x - p1.x) * mx + (lm.y - p1.y) * my;
-    double hTop = (tm.x - p1.x) * mx + (tm.y - p1.y) * my;
+    double hTop = top ? (tm.x - p1.x) * mx + (tm.y - p1.y) * my : 0;   // no top line: 10 mm above
     if (h3 < 4.0) return 0;
     int nbins = (int)ceil(h3) + 2;
     double *bt = (double *)malloc(sizeof(double) * (size_t)nbins);
@@ -592,17 +593,16 @@ int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, 
     return ok;
 }
 
-int MRClassifySeed(const MRImage *im, MRPt seed, MRLine upper, MRLine lower, MRLine top)
+int MRClassifySeed(const MRImage *im, MRPt seed, MRLine upper, MRLine lower, const MRLine *top)
 {
     MRMM q = MRToMM(im, seed);
-    // Midpoints of the lower and top lines tell which side of the upper border each region is on.
+    // The lower line's midpoint tells which side of the upper line the pons is on.
     MRMM lm = {(lower.a.x + lower.b.x) / 2 * im->sx, (lower.a.y + lower.b.y) / 2 * im->sy};
-    MRMM tm = {(top.a.x + top.b.x) / 2 * im->sx, (top.a.y + top.b.y) / 2 * im->sy};
     MRMM um = {(upper.a.x + upper.b.x) / 2 * im->sx, (upper.a.y + upper.b.y) / 2 * im->sy};
-    double su = MRSide(upper, q, im), sl = MRSide(upper, lm, im), st = MRSide(upper, tm, im);
-    if (su * sl > 0 && MRSide(lower, q, im) * MRSide(lower, um, im) > 0) return 1;   // pons
-    if (su * st > 0 && MRSide(top, q, im) * MRSide(top, um, im) > 0) return 2;       // midbrain
-    return 0;
+    double su = MRSide(upper, q, im), sl = MRSide(upper, lm, im);
+    if (su * sl > 0) return MRSide(lower, q, im) * MRSide(lower, um, im) > 0 ? 1 : 0;   // pons, or below it
+    if (top && MRSide(*top, q, im) * MRSide(*top, um, im) <= 0) return 0;               // above the top line
+    return 2;                                                                            // midbrain
 }
 
 #pragma mark - Snapping

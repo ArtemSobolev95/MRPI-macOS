@@ -163,10 +163,10 @@ static void testBrainstem(double angleDeg)
     for (int i = 0; i < 8; i++) { double qx, qy; rot(src[i][0], src[i][1], &qx, &qy); P[i].x = qx / sp; P[i].y = qy / sp; }
     MRLine upper = {P[1], P[0]}, lower = {P[2], P[3]}, top = {P[4], P[5]};
     MRPt ponsSeed = P[6], midSeed = P[7];
-    CHECK(MRClassifySeed(&im, ponsSeed, upper, lower, top) == 1 && MRClassifySeed(&im, midSeed, upper, lower, top) == 2,
+    CHECK(MRClassifySeed(&im, ponsSeed, upper, lower, &top) == 1 && MRClassifySeed(&im, midSeed, upper, lower, &top) == 2 && MRClassifySeed(&im, midSeed, upper, lower, NULL) == 2,
           "seeds classified as pons and midbrain");
     MRPt outside = {P[0].x, P[0].y - 30 / sp};
-    CHECK(MRClassifySeed(&im, outside, upper, lower, top) == 0, "a seed above the top line belongs to neither");
+    CHECK(MRClassifySeed(&im, outside, upper, lower, &top) == 0, "a seed above the top line belongs to neither");
 
     unsigned char *mask = malloc(w * h);
     MRLine limits[3] = {upper, lower, top};
@@ -176,7 +176,7 @@ static void testBrainstem(double angleDeg)
     double ponsArea = n * sp * sp, ponsTrue = M_PI * 14 * 13;
     CHECK(fabs(ponsArea - ponsTrue) / ponsTrue < 0.05, "pons grown between the lines: %.0f mm² ≈ %.0f (cerebellum and velum excluded)", ponsArea, ponsTrue);
     MRLine fl;
-    int ok = MRFloorFromPons(&im, mask, upper, lower, top, &fl);
+    int ok = MRFloorFromPons(&im, mask, upper, lower, &top, &fl);
     double fdx = (fl.b.x - fl.a.x) * sp, fdy = (fl.b.y - fl.a.y) * sp;
     double fang = fabs(atan2(fdx, fdy) * 180 / M_PI + angleDeg);
     if (fang > 90) fang = fabs(180 - fang);

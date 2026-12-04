@@ -37,11 +37,12 @@ MRPI (Parkinsonism Index). In the panel:
 
 1. "Start: Sagittal Images": a new series of sagittal images aligned to the midline opens on
    the midsagittal image.
-2. Draw 3 lines across the brainstem on the midsagittal image, in any order: midbrain-pons
-   (superior pontine notch to the inferior edge of the quadrigeminal plate), pons-medulla
-   (through the inferior pontine notch) and the top of the midbrain tegmentum. Then click a seed
-   in the pons and one in the midbrain: each grows as a brush ROI (pons red, midbrain orange)
-   and never crosses the lines. Moving a line, a seed or the threshold slider grows them again;
+2. Draw 2 lines across the brainstem on the midsagittal image, in either order: midbrain-pons
+   (superior pontine notch to the inferior edge of the quadrigeminal plate) and pons-medulla
+   (through the inferior pontine notch). Then click a seed in the pons and one in the midbrain:
+   each grows as a brush ROI (pons red, midbrain orange) up to the CSF, never across a line.
+   Only if the midbrain grows up into the diencephalon, add "Top Line (optional)". Moving a
+   line, a seed or the threshold slider grows them again;
    correct with the plugin's Brush (adds to the region where the stroke starts, within its
    lines) and Eraser; "Undo Stroke" takes back a stroke.
    If the midbrain includes the tectal plate or a

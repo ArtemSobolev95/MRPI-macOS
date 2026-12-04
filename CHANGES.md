@@ -1,6 +1,8 @@
 # Changes
 
 ## 1.1 (4 December 2026)
+- Two lines are enough: the top of the midbrain is now an optional third line, for when the
+  midbrain grows up into the diencephalon (the CSF usually stops it).
 - Brush next to the Eraser: adds pixels to the pons or the midbrain (the region next to where the
   stroke starts), never into the other region or across a line. "Undo Stroke" undoes either.
 - Fixed: the lines limited growing as if infinite, so the midbrain–pons line, extended past the

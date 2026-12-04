@@ -114,12 +114,14 @@ long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimi
 int MRSegmentSide(const MRImage *im, MRLine l, double extendMM, MRPt pt);
 
 /// Where a seed lies: 1 between the upper (pons–midbrain) and lower (pons–medulla) lines,
-/// 2 between the upper line and the top of the midbrain, 0 elsewhere.
-int MRClassifySeed(const MRImage *im, MRPt seed, MRLine upper, MRLine lower, MRLine top);
+/// 2 above the upper line (and below the top of the midbrain, if that line is given; top may be
+/// NULL), 0 elsewhere.
+int MRClassifySeed(const MRImage *im, MRPt seed, MRLine upper, MRLine lower, const MRLine *top);
 
 /// Floor of the fourth ventricle: a line fitted to the most posterior pons pixels (20–80 % of
-/// the way from the upper to the lower line), from the top line's level to the lower line's.
-int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, MRLine lower, MRLine top, MRLine *floorOut);
+/// the way from the upper to the lower line), from the top line's level (or 10 mm above the upper
+/// line when top is NULL) to the lower line's.
+int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, MRLine lower, const MRLine *top, MRLine *floorOut);
 
 /// Moves each end of the line a–b to the strongest edge within ±windowMM along the line.
 /// brightObject: the structure between the ends is brighter than its surroundings (peduncles);
