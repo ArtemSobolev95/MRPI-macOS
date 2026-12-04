@@ -247,6 +247,33 @@ static void testFiniteLines(void)
     free(mask); free(img);
 }
 
+// A pons whose floor (posterior border) is straight and tilted 11.3° (x = 86 + 0.2·(y − 100) mm),
+// with the edge bulging 4 mm backwards in its top part, as towards the superior medullary velum.
+static void testFloor(void)
+{
+    long w = 200, h = 200;
+    double sp = 0.8;
+    unsigned char *mask = calloc(w * h, 1);
+    float *img = calloc(w * h, sizeof(float));
+    for (long y = 0; y < h; y++)
+        for (long x = 0; x < w; x++) {
+            double xm = (x + 0.5) * sp, ym = (y + 0.5) * sp;
+            double ex = (xm - 75) / 16, ey = (ym - 100) / 13;
+            double floorX = 86 + 0.2 * (ym - 100) + (ym < 93 ? 4 : 0);
+            if (ex * ex + ey * ey <= 1 && xm <= floorX) mask[y * w + x] = 1;
+        }
+    MRImage im = {img, w, h, sp, sp};
+    MRLine upper = {{62 / sp, 87 / sp}, {92 / sp, 87 / sp}}, lower = {{62 / sp, 113 / sp}, {90 / sp, 113 / sp}};
+    MRLine fl;
+    int ok = MRFloorFromPons(&im, mask, upper, lower, NULL, &fl);
+    double dx = (fl.b.x - fl.a.x) * sp, dy = (fl.b.y - fl.a.y) * sp;
+    double slope = dx / dy;                                         // mm posterior per mm down
+    double xAt100 = fl.a.x * sp + slope * (100 - fl.a.y * sp);
+    CHECK(ok && fabs(atan(slope) - atan(0.2)) * 180 / M_PI < 2.0, "floor tilt %.1f° (true 11.3°), top bulge ignored", atan(slope) * 180 / M_PI);
+    CHECK(ok && fabs(xAt100 - 86.0) < 1.0, "floor position at mid-pons %.1f mm (true 86.0)", xAt100);
+    free(mask); free(img);
+}
+
 static void testSnap(void)
 {
     long w = 100, h = 40;
@@ -297,6 +324,7 @@ int main(void)
     testBrainstem(20);
     testBrainstem(-15);
     testFiniteLines();
+    testFloor();
     testMidsagittal();
     printf("\n%s (%d failure%s)\n", failures ? "FAILED" : "ALL PASSED", failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

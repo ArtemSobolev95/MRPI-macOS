@@ -82,8 +82,8 @@ plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel open
    The lines, seeds, regions and floor line carry **no labels** on the image, to keep it
    readable. The areas are shown in the panel.
 
-   The plugin also fits the **floor of the fourth ventricle** to the back of the
-   grown pons (blue line), which sets the plane of the SCP images. Drag it if needed.
+   The plugin also fits the **floor of the fourth ventricle** to the straight middle part of the
+   back of the grown pons (blue line), which sets the plane of the SCP images. Drag it if needed.
 3. **Cerebellar peduncles.**
    - **Draw MCP**: the viewer moves 16 mm off the midline. Scroll to the parasagittal image that
      best shows the MCP. Draw a line from its upper to its lower border, then do the other side.

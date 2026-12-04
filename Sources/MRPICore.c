@@ -540,7 +540,7 @@ long MRGrowLimited(const MRImage *im, MRPt seed, const MRLine *limits, int nLimi
 
 int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, MRLine lower, const MRLine *top, MRLine *floorOut)
 {
-    long w = im->w, h = im->h, n = w * h;
+    long w = im->w, h = im->h;
     MRMM p1 = MRToMM(im, upper.a), p2 = MRToMM(im, upper.b);
     if (p2.x < p1.x) { MRMM t = p1; p1 = p2; p2 = t; }
     double ux = p2.x - p1.x, uy = p2.y - p1.y, len = hypot(ux, uy);
@@ -554,31 +554,48 @@ int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, 
     double h3 = (lm.x - p1.x) * mx + (lm.y - p1.y) * my;
     double hTop = top ? (tm.x - p1.x) * mx + (tm.y - p1.y) * my : 0;   // no top line: 10 mm above
     if (h3 < 4.0) return 0;
-    int nbins = (int)ceil(h3) + 2;
-    double *bt = (double *)malloc(sizeof(double) * (size_t)nbins);
-    double *bx = (double *)malloc(sizeof(double) * (size_t)nbins), *by = (double *)malloc(sizeof(double) * (size_t)nbins);
-    for (int b = 0; b < nbins; b++) bt[b] = -1e30;
-    for (long p = 0; p < n; p++) {
-        if (!pons[p]) continue;
-        double X = (p % w + 0.5) * im->sx - p1.x, Y = (p / w + 0.5) * im->sy - p1.y;
-        double S = X * mx + Y * my, T = X * ux + Y * uy;
-        int b = (int)floor(S);
-        if (b < 0 || b >= nbins || S < 0.2 * h3 || S > 0.8 * h3) continue;
-        if (T > bt[b]) { bt[b] = T; bx[b] = (p % w + 0.5) * im->sx; by[b] = (p / w + 0.5) * im->sy; }
-    }
-    double cxm = 0, cym = 0; int k = 0;
-    for (int b = 0; b < nbins; b++) if (bt[b] > -1e29) { cxm += bx[b]; cym += by[b]; k++; }
-    int ok = 0;
-    if (k >= 4) {
-        cxm /= k; cym /= k;
-        double sxx = 0, syy = 0, sxy = 0;
-        for (int b = 0; b < nbins; b++) if (bt[b] > -1e29) {
-            double ex = bx[b] - cxm, ey = by[b] - cym;
-            sxx += ex * ex; syy += ey * ey; sxy += ex * ey;
+    // The most posterior pons pixel of each image row (+x is posterior in the plugin's sagittal
+    // images), in the straight middle stretch of the floor: 30–85 % of the way from the upper to
+    // the lower line. Higher up, the edge curves back towards the superior medullary velum.
+    double *px = (double *)malloc(sizeof(double) * (size_t)h), *py = (double *)malloc(sizeof(double) * (size_t)h);
+    int k = 0;
+    for (long y = 0; y < h; y++) {
+        long best = -1;
+        for (long x = w - 1; x >= 0; x--) {
+            if (!pons[y * w + x]) continue;
+            double X = (x + 0.5) * im->sx - p1.x, Y = (y + 0.5) * im->sy - p1.y;
+            double S = X * mx + Y * my;
+            if (S >= 0.3 * h3 && S <= 0.85 * h3) best = x;
+            break;                                    // only the row's most posterior pixel counts
         }
-        double ang = 0.5 * atan2(2 * sxy, sxx - syy);
-        double fx = cos(ang), fy = sin(ang);
+        if (best >= 0) { px[k] = (best + 1.0) * im->sx; py[k] = (y + 0.5) * im->sy; k++; }   // its posterior edge
+    }
+    // Robust straight fit x = a + b·y: points more than 1 mm off the line are dropped, twice.
+    unsigned char *use = (unsigned char *)malloc((size_t)(k > 0 ? k : 1));
+    memset(use, 1, (size_t)(k > 0 ? k : 1));
+    double fa = 0, fb = 0;
+    int ok = 0, used = k;
+    for (int pass = 0; pass < 3 && used >= 5; pass++) {
+        double sy = 0, sx = 0, syy = 0, sxy = 0; int m = 0;
+        for (int i = 0; i < k; i++) if (use[i]) { sy += py[i]; sx += px[i]; syy += py[i] * py[i]; sxy += px[i] * py[i]; m++; }
+        double den = m * syy - sy * sy;
+        if (m < 5 || fabs(den) < 1e-9) break;
+        fb = (m * sxy - sy * sx) / den;
+        fa = (sx - fb * sy) / m;
+        ok = 1;
+        if (pass == 2) break;
+        used = 0;
+        for (int i = 0; i < k; i++) { use[i] = fabs(px[i] - (fa + fb * py[i])) <= 1.0; used += use[i]; }
+    }
+    if (ok) {
+        double fx = fb, fy = 1.0, fl = hypot(fx, fy);
+        fx /= fl; fy /= fl;
         double fs = fx * mx + fy * my;
+        double cym = 0; int m = 0;
+        for (int i = 0; i < k; i++) if (use[i]) { cym += py[i]; m++; }
+        cym = m ? cym / m : py[0];
+        double cxm = fa + fb * cym;
+        ok = 0;
         if (fabs(fs) > 0.5) {
             if (fs < 0) { fx = -fx; fy = -fy; fs = -fs; }
             double sc = (cxm - p1.x) * mx + (cym - p1.y) * my;
@@ -589,7 +606,7 @@ int MRFloorFromPons(const MRImage *im, const unsigned char *pons, MRLine upper, 
             ok = 1;
         }
     }
-    free(bt); free(bx); free(by);
+    free(px); free(py); free(use);
     return ok;
 }
 

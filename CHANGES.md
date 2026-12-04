@@ -1,6 +1,10 @@
 # Changes
 
 ## 1.1 (4 December 2026)
+- Floor of the fourth ventricle fitted to the straight middle of the pons' posterior edge (30–85 %
+  of its height, outliers dropped): the curve towards the superior medullary velum no longer tilts
+  its top backwards.
+- New toolbar icon (a hummingbird).
 - Two lines are enough: the top of the midbrain is now an optional third line, for when the
   midbrain grows up into the diencephalon (the CSF usually stops it).
 - Brush next to the Eraser: adds pixels to the pons or the midbrain (the region next to where the
