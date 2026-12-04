@@ -16,12 +16,12 @@ every outline and line.
 
 ## Download
 
-Current version: **1.0**. Click the package for your viewer:
+Current version: **1.1**. Click the package for your viewer:
 
 | Viewer | Download | macOS | Mac |
 |---|---|---|---|
-| IsiX DICOM Viewer 6+ (GitHub build) | [**MRPI-IsiX-1.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-IsiX-1.0.zip) | 15 or later | Apple silicon and Intel |
-| Horos 4.0.x (3.3.x untested) | [**MRPI-Horos-1.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-Horos-1.0.zip) | 11 or later | Apple silicon and Intel |
+| IsiX DICOM Viewer 6+ (GitHub build) | [**MRPI-IsiX-1.1.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-IsiX-1.1.zip) | 15 or later | Apple silicon and Intel |
+| Horos 4.0.x (3.3.x untested) | [**MRPI-Horos-1.1.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-Horos-1.1.zip) | 11 or later | Apple silicon and Intel |
 
 The App Store version of IsiX loads no plugins; use the
 [GitHub build of IsiX](https://github.com/ThalesMMS/IsiX-DICOM-Viewer-macOS/releases).
