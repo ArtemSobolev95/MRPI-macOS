@@ -1,5 +1,9 @@
 //
-//  MRPIController.h — MRPI plugin for IsiX DICOM Viewer and Horos
+//  NDGController.h — Neurodegeneration plugin for IsiX DICOM Viewer and Horos (formerly MRPI)
+//
+//  Three tabs: MRPI (described below); Huntington's disease caudate head indices (FH/CC and CC/IT
+//  from 3 lines on one axial image); dementia visual rating scales with reference images
+//  (NDGDementiaPane).
 //
 //  Guided, semi-automatic measurement of the Magnetic Resonance Parkinsonism Index (MRPI) and
 //  MRPI 2.0 on a 3D T1-weighted series:
@@ -24,9 +28,9 @@
 
 @class ViewerController;
 
-@interface MRPIController : NSObject <NSWindowDelegate>
+@interface NDGController : NSObject <NSWindowDelegate>
 
-+ (MRPIController *)sharedController;
++ (NDGController *)sharedController;
 - (void)showForViewer:(ViewerController *)viewer;
 
 @end

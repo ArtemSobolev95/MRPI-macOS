@@ -1,9 +1,9 @@
 #!/bin/bash
 #
-# Builds MRPI (Apple silicon + Intel) for IsiX DICOM Viewer (GitHub build) or Horos,
+# Builds Neurodegeneration (MRPI, Huntington indices, dementia rating scales) (Apple silicon + Intel) for IsiX DICOM Viewer (GitHub build) or Horos,
 # and optionally installs it.
 #
-#   ./build.sh                         IsiX build  -> build/MRPI.osirixplugin
+#   ./build.sh                         IsiX build  -> build/Neurodegeneration.osirixplugin
 #   ./build.sh install                 ... and install in ~/Library/Application Support/IsiX/Plugins
 #   TARGET=horos ./build.sh [install]  Horos build -> build-horos/..., ~/Library/Application Support/Horos/Plugins
 #
@@ -29,7 +29,7 @@ fi
 ARCHS="${ARCHS:-arm64 x86_64}"
 ARCH_FLAGS=()
 for a in $ARCHS; do ARCH_FLAGS+=(-arch "$a"); done
-NAME=MRPI
+NAME=Neurodegeneration
 BUNDLE="$BUILD/$NAME.osirixplugin"
 LOG="$BUILD/build.log"
 
@@ -44,8 +44,9 @@ mkdir -p "$BUILD/obj" "$BUNDLE/Contents/MacOS" "$BUNDLE/Contents/Resources/Engli
 : > "$LOG"
 
 SOURCES=(
-  Sources/MRPIFilter.m
-  Sources/MRPIController.m
+  Sources/NDGFilter.m
+  Sources/NDGController.m
+  Sources/NDGDementiaPane.m
   Sources/MRPICore.c
 )
 
@@ -94,7 +95,8 @@ xcrun clang -bundle "${ARCH_FLAGS[@]}" -mmacosx-version-min=$MIN_OS \
 echo "==> Assembling bundle"
 cp Sources/Info.plist "$BUNDLE/Contents/Info.plist"
 mkdir -p "$BUNDLE/Contents/Resources"
-cp Sources/MRPI-icon.png "$BUNDLE/Contents/Resources/"
+cp Sources/Neurodegeneration-icon.png "$BUNDLE/Contents/Resources/"
+cp Sources/References/*.png "$BUNDLE/Contents/Resources/"
 
 echo "==> Signing (ad hoc)"
 codesign --force --sign - --timestamp=none "$BUNDLE" >>"$LOG" 2>&1 || die "codesign failed (log: $LOG)"
@@ -105,6 +107,7 @@ lipo -info "$BUNDLE/Contents/MacOS/$NAME" || true
 if [ "${1:-}" = "install" ]; then
   mkdir -p "$PLUGIN_DIR"
   rm -rf "$PLUGIN_DIR/$NAME.osirixplugin"
+  rm -rf "$PLUGIN_DIR/MRPI.osirixplugin"      # this plugin's earlier name: replaced, not kept beside it
   cp -R "$BUNDLE" "$PLUGIN_DIR/"
   echo "==> Installed to: $PLUGIN_DIR/$NAME.osirixplugin"
   echo "    Restart $HOST, then check Plugins > Plugins Manager."

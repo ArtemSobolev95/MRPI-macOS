@@ -1,5 +1,19 @@
 # Changes
 
+## 2.0 (18 December 2026)
+- Renamed **Neurodegeneration** (was MRPI). The installers remove the old MRPI plugin. The panel
+  has three tabs: *MRPI (PSP)* (unchanged), *Huntington* and *Dementia scales*. One report-language
+  choice for all tabs.
+- Huntington tab: frontal horn width (FH), intercaudate distance (CC) and inner table width (IT)
+  drawn on one axial image, with the Radiopaedia diagram (F. Gaillard) and line colours matching it (the next tool is selected for you; FH and CC can snap to the ventricle
+  walls), FH/CC and CC/IT with the normal ranges of Ho et al. 1995, report sentence.
+- Dementia scales tab: MTA (Scheltens), ERICA (Enkirch), posterior atrophy (Koedam), GCA
+  (Pasquier) and Kipps lobar atrophy, each with reference images from open-access papers (click to
+  enlarge), grades, cut-offs, scores per side (MTA cut-off from the patient's age) and a report
+  sentence. Reference images are the full-resolution originals from the articles' PDFs (sharp on
+  Retina screens) and can be replaced by your own in
+  `~/Library/Application Support/Neurodegeneration/References/`.
+
 ## 1.1 (4 December 2026)
 - Floor of the fourth ventricle fitted to the straight middle of the pons' posterior edge (30–85 %
   of its height, outliers dropped): the curve towards the superior medullary velum no longer tilts

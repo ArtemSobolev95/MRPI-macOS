@@ -1,27 +1,30 @@
-# MRPI for IsiX and Horos (macOS)
+# Neurodegeneration for IsiX and Horos (macOS)
 
-Guided, semi-automatic measurement of the **Magnetic Resonance Parkinsonism Index (MRPI)** and
-**MRPI 2.0** on a 3D T1-weighted series, for the **IsiX DICOM Viewer** and **Horos**.
+Formerly **MRPI**. A plugin for the **IsiX DICOM Viewer** and **Horos** with three tabs:
 
-The plugin sets up the measurement planes, grows the pons and midbrain from your seeds within your lines, snaps your calipers to
-the edges, assigns sides and calculates the indices. You place the lines and seeds and check
-every outline and line.
+1. **MRPI (PSP)**: guided, semi-automatic **Magnetic Resonance Parkinsonism Index (MRPI)** and
+   **MRPI 2.0** on a 3D T1-weighted series (described below).
+2. **Huntington**: caudate head indices **FH/CC** and **CC/IT** from three lines on one axial image.
+3. **Dementia scales**: **MTA**, **ERICA**, **posterior atrophy (Koedam)**, **GCA** and **Kipps**
+   lobar atrophy, each with reference images from the literature, its grades and cut-offs, a score
+   for each side and a report sentence.
 
     MRPI     = (pons area / midbrain area) × (MCP width / SCP width)          Quattrone 2008
     MRPI 2.0 = MRPI × (third ventricle width / frontal horn width)              Quattrone 2018
+    FH/CC    = frontal horn width / intercaudate distance       normal 2.2–2.6   Ho 1995
+    CC/IT    = intercaudate distance / inner table width        normal 0.09–0.12 Ho 1995
 
-> A measurement aid, not a diagnosis. MRPI values depend on the method, the scanner and the
-> cohort. Published cut-offs come from manual measurements in selected cohorts. Check every
-> outline and line before you report a value.
+> A measurement aid, not a diagnosis. Values depend on the method, the scanner and the cohort.
+> Check every outline and line before you report a value.
 
 ## Download
 
-Current version: **1.1**. Click the package for your viewer:
+Current version: **2.0**. Click the package for your viewer:
 
 | Viewer | Download | macOS | Mac |
 |---|---|---|---|
-| IsiX DICOM Viewer 6+ (GitHub build) | [**MRPI-IsiX-1.1.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-IsiX-1.1.zip) | 15 or later | Apple silicon and Intel |
-| Horos 4.0.x (3.3.x untested) | [**MRPI-Horos-1.1.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/MRPI-Horos-1.1.zip) | 11 or later | Apple silicon and Intel |
+| IsiX DICOM Viewer 6+ (GitHub build) | [**Neurodegeneration-IsiX-2.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/Neurodegeneration-IsiX-2.0.zip) | 15 or later | Apple silicon and Intel |
+| Horos 4.0.x (3.3.x untested) | [**Neurodegeneration-Horos-2.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/Neurodegeneration-Horos-2.0.zip) | 11 or later | Apple silicon and Intel |
 
 The App Store version of IsiX loads no plugins; use the
 [GitHub build of IsiX](https://github.com/ThalesMMS/IsiX-DICOM-Viewer-macOS/releases).
@@ -29,15 +32,37 @@ The App Store version of IsiX loads no plugins; use the
 ### Install
 
 1. Quit the viewer.
-2. Unzip the package and double-click **Install MRPI.command**.
-   If macOS says the developer cannot be verified: System Settings › Privacy & Security ›
-   *Open Anyway*, then double-click it again.
-3. Open the viewer. *Plugins › Plugins Manager* should list MRPI as loaded.
+2. Unzip the package and double-click **Install Neurodegeneration.command**. It replaces an
+   installed MRPI plugin. If macOS says the developer cannot be verified: System Settings ›
+   Privacy & Security › *Open Anyway*, then double-click it again.
+3. Open the viewer. *Plugins › Plugins Manager* should list Neurodegeneration as loaded; the panel
+   opens from *Plugins › ROI Tools › Neurodegeneration*.
 
-## What it does, step by step
+## Huntington tab
+
+On an axial image through the heads of the caudate nuclei (T1, T2 or CT; or the MRPI tab's AC–PC
+axial images), draw in order **FH** (largest width of the frontal horns), **CC** (least distance
+between the caudate heads) and **IT** (inner table to inner table along the CC line). The next
+tool is selected for you. FH and CC can snap to the ventricle walls. The ratios are flagged against
+the normal ranges (FH/CC 2.2–2.6, falling with age; CC/IT 0.09–0.12). Caudate atrophy lowers FH/CC
+and raises CC/IT; neither is specific to Huntington's disease. **Copy Huntington Report** copies a
+sentence in Russian or English.
+
+## Dementia scales tab
+
+Choose a scale (MTA, ERICA, Koedam, GCA, Kipps). The tab shows reference images (click them to see
+them full size), where to rate, the grades and the cut-off. Pick a score for each side (for Kipps:
+frontal, anterior temporal and posterior temporal, each side). The MTA cut-off follows the
+patient's age, read from the study (≥ 2 under 75 years, ≥ 3 at 75 or older). **Copy Dementia
+Report** copies one sentence with every scale rated. Scores are cleared when you open the panel on
+another study. The reference images and their licences are listed in
+[Sources/References/README.md](Sources/References/README.md); you can replace any of them with
+your own in `~/Library/Application Support/Neurodegeneration/References/`.
+
+## MRPI tab, step by step
 
 Open a **3D T1-weighted series** (MPRAGE, BRAVO, TFE…, slices ≤ 1.5 mm, any acquisition
-plane), then *Plugins › ROI Tools › MRPI (Parkinsonism Index)*. A panel opens.
+plane), then *Plugins › ROI Tools › Neurodegeneration*, tab *MRPI (PSP)*.
 
 1. **Planes: click "Start: Sagittal Images".** The plugin finds the midsagittal plane from the
    head's left–right symmetry (tilts up to ±15°). It then replaces the images **in the same window** with 61 sagittal
@@ -157,5 +182,7 @@ indices. Run them on any machine with:
 
 ## Licence
 
-MRPI: BSD 3-Clause, © 2026 Artem Sobolev (see [LICENSE](LICENSE)).
+Neurodegeneration: BSD 3-Clause, © 2026 Artem Sobolev (see [LICENSE](LICENSE)).
+The reference images keep their own licences (CC BY, CC BY-NC, CC BY-NC-SA; see
+[Sources/References/README.md](Sources/References/README.md)).
 `third_party/` holds viewer headers under the LGPL v3 (see `third_party/COPYING.LESSER`).

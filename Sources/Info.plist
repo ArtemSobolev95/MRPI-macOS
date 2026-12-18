@@ -5,30 +5,30 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>English</string>
 	<key>CFBundleExecutable</key>
-	<string>MRPI</string>
+	<string>Neurodegeneration</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.github.artemsobolev95.MRPI</string>
+	<string>com.github.artemsobolev95.Neurodegeneration</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>MRPI</string>
+	<string>Neurodegeneration</string>
 	<key>CFBundlePackageType</key>
 	<string>BNDL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1</string>
+	<string>2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1.1</string>
+	<string>2.0</string>
 	<key>NSPrincipalClass</key>
-	<string>MRPIFilter</string>
+	<string>NDGFilter</string>
 	<key>MenuTitles</key>
 	<array>
-		<string>MRPI (Parkinsonism Index)</string>
+		<string>Neurodegeneration</string>
 	</array>
 	<key>pluginType</key>
 	<string>roiTool</string>
 	<key>allowToolbarIcon</key>
 	<string>YES</string>
 	<key>ToolbarIcon</key>
-	<string>MRPI-icon.png</string>
+	<string>Neurodegeneration-icon.png</string>
 </dict>
 </plist>

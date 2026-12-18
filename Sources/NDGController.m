@@ -1,13 +1,14 @@
 //
-//  MRPIController.m — MRPI plugin for IsiX DICOM Viewer and Horos
+//  NDGController.m — Neurodegeneration plugin for IsiX DICOM Viewer and Horos
 //  Copyright (c) 2026 Artem Sobolev. BSD 3-Clause licence (see LICENSE).
 //
 //  Compiled with ARC.
 //
 
-#import "MRPIController.h"
+#import "NDGController.h"
 #import <objc/message.h>
 #import "MRPICore.h"
+#import "NDGDementiaPane.h"
 #import "ViewerController.h"
 #if __has_include("ViewerController+ROI.h")      // IsiX keeps the ROI methods in a category
 #import "ViewerController+ROI.h"
@@ -35,6 +36,10 @@ static NSString *const MRKindSCP = @"SCP";
 static NSString *const MRKindACPC = @"AC-PC";
 static NSString *const MRKindV3 = @"3V";
 static NSString *const MRKindFH = @"FH";
+// Huntington tab: caudate head indices.
+static NSString *const NDKindHDFH = @"HD-FH";
+static NSString *const NDKindHDCC = @"HD-CC";
+static NSString *const NDKindHDIT = @"HD-IT";
 
 // The plugin's ROIs, by name. Lines drawn by the user are renamed to these when finished.
 static NSString *const MRNameUpper = @"MRPI pons–midbrain";
@@ -53,6 +58,12 @@ static NSString *const MRNameMCPPrefix = @"MRPI MCP";      // + " R" / " L"
 static NSString *const MRNameSCPPrefix = @"MRPI SCP";
 static NSString *const MRNameV3 = @"MRPI 3V";
 static NSString *const MRNameFH = @"MRPI FH";
+static NSString *const NDNameHDFH = @"HD FH";              // frontal horn width
+static NSString *const NDNameHDCC = @"HD CC";              // intercaudate distance
+static NSString *const NDNameHDIT = @"HD IT";              // inner table width
+static NSString *const NDKeyPane = @"NeurodegenerationPane";   // last tab shown
+static NSString *const NDKeyHDSnap = @"NeurodegenerationHDSnap";
+static const CGFloat NDPanelWidth = 560, NDTextWidth = 532;
 
 static NSString *const MRKeySnap = @"MRPISnapLines";
 static NSString *const MRKeyMidline = @"MRPIMidlineMode";        // 0 automatic, 1 current image
@@ -156,7 +167,7 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 
 #pragma mark - Controller
 
-@interface MRPIController ()
+@interface NDGController ()
 {
     MRVolume _volume;
     MRMidPlane _mid;
@@ -198,16 +209,25 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 @property (strong) DCMPix *erasePix;
 @property (strong) NSMutableData *ponsMask, *midbrainMask;          // the masks being erased
 @property (strong) NSData *undoPons, *undoMidbrain;                 // before the last stroke
+// Tabs
+@property (strong) NSSegmentedControl *paneControl;
+@property (strong) NSArray<NSView *> *panes;               // MRPI, Huntington, dementia
+@property (strong) NSView *paneHost;
+@property (strong) NDGDementiaPane *dementia;
+// Huntington tab
+@property (strong) ViewerController *hdViewer;             // the viewer the caudate lines are drawn on
+@property (strong) NSTextField *hdResultsField, *hdStatusLabel;
+@property (strong) NSDictionary *hd;                       // FH, CC, IT (mm) and whether on one image
 @property (strong) DCMPix *undoPix;
 @end
 
-@implementation MRPIController
+@implementation NDGController
 
-+ (MRPIController *)sharedController
++ (NDGController *)sharedController
 {
-    static MRPIController *shared = nil;
+    static NDGController *shared = nil;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{ shared = [[MRPIController alloc] init]; });
+    dispatch_once(&once, ^{ shared = [[NDGController alloc] init]; });
     return shared;
 }
 
@@ -215,7 +235,8 @@ static NSString *MRFormat(double v, int decimals, BOOL comma)
 {
     if ((self = [super init])) {
         [[NSUserDefaults standardUserDefaults] registerDefaults:@{MRKeySnap: @YES, MRKeyMidline: @0, MRKeyLanguage: @0,
-                                                                 MRKeyCutMRPI: @13.55, MRKeyCutMRPI2: @2.18, MRKeyLevel: @50, MRKeyEraser: @2}];
+                                                                 MRKeyCutMRPI: @13.55, MRKeyCutMRPI2: @2.18, MRKeyLevel: @50, MRKeyEraser: @2,
+                                                                 NDKeyHDSnap: @YES, NDKeyPane: @0}];
         self.watched = [NSHashTable weakObjectsHashTable];
         _measures.pons = _measures.midbrain = _measures.mcp = _measures.scp = _measures.v3 = _measures.fh = NAN;
         NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -243,7 +264,7 @@ static NSTextField *MRLabel(NSString *s)
 {
     NSTextField *f = [NSTextField wrappingLabelWithString:s];
     [f setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
-    [f setPreferredMaxLayoutWidth:392];
+    [f setPreferredMaxLayoutWidth:NDTextWidth];
     return f;
 }
 
@@ -341,19 +362,22 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     }
 }
 
-- (void)buildPanel
+static NSStackView *NDColumn(NSArray *views)
+{
+    NSStackView *stack = [NSStackView stackViewWithViews:views];
+    [stack setOrientation:NSUserInterfaceLayoutOrientationVertical];
+    [stack setAlignment:NSLayoutAttributeLeading];
+    [stack setSpacing:7];
+    [stack setEdgeInsets:NSEdgeInsetsMake(10, 14, 12, 14)];
+    [stack setTranslatesAutoresizingMaskIntoConstraints:NO];
+    [[stack.widthAnchor constraintEqualToConstant:NDPanelWidth] setActive:YES];
+    return stack;
+}
+
+// Tab 1: MRPI and MRPI 2.0 (progressive supranuclear palsy).
+- (NSView *)buildMRPIPane
 {
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    self.panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 420, 640)
-                                            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow
-                                              backing:NSBackingStoreBuffered defer:NO];
-    [self.panel setTitle:@"MRPI — Magnetic Resonance Parkinsonism Index"];
-    [self.panel setFloatingPanel:YES];
-    [self.panel setLevel:NSFloatingWindowLevel];
-    [self.panel setHidesOnDeactivate:NO];
-    [self.panel setReleasedWhenClosed:NO];
-    [self.panel setDelegate:self];
-
     self.viewerLabel = MRLabel(@"");
     [self.viewerLabel setFont:[NSFont boldSystemFontOfSize:[NSFont smallSystemFontSize]]];
     self.midlinePopup = MRPopup(@[@"Midline: find automatically (symmetry)", @"Midline: the current sagittal image"],
@@ -373,11 +397,10 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     self.resultsField = [NSTextField wrappingLabelWithString:@""];
     [self.resultsField setFont:[NSFont monospacedSystemFontOfSize:[NSFont smallSystemFontSize] weight:NSFontWeightRegular]];
     [self.resultsField setSelectable:YES];
-    [self.resultsField setPreferredMaxLayoutWidth:392];
+    [self.resultsField setPreferredMaxLayoutWidth:NDTextWidth];
 
     self.cutField = MRNumberField([d doubleForKey:MRKeyCutMRPI], self, @selector(optionChanged:));
     self.cut2Field = MRNumberField([d doubleForKey:MRKeyCutMRPI2], self, @selector(optionChanged:));
-    self.languagePopup = MRPopup(@[@"Русский", @"English"], [d integerForKey:MRKeyLanguage], self, @selector(optionChanged:));
     self.levelSlider = [NSSlider sliderWithValue:[d doubleForKey:MRKeyLevel] minValue:20 maxValue:80 target:self action:@selector(levelChanged:)];
     [self.levelSlider setControlSize:NSControlSizeSmall];
     [self.levelSlider setContinuous:YES];
@@ -391,7 +414,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     self.eraserPopup = MRPopup(@[@"radius 1 mm", @"radius 2 mm", @"radius 3 mm", @"radius 5 mm"],
                                MAX(0, (NSInteger)[radii indexOfObject:@(radius)]), self, @selector(optionChanged:));
 
-    NSStackView *stack = [NSStackView stackViewWithViews:@[
+    return NDColumn(@[
         self.viewerLabel,
         MRHeading(@"1. Planes"),
         MRLabel(@"Open a 3D T1-weighted series (slices ≤ 1.5 mm), then start. The plugin opens sagittal images "
@@ -427,21 +450,172 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
         MRHeading(@"Results"),
         self.resultsField,
         MRRow(@[MRLabel(@"Cut-offs: MRPI ≥"), self.cutField, MRLabel(@"MRPI 2.0 ≥"), self.cut2Field]),
-        MRRow(@[MRLabel(@"Report:"), self.languagePopup, MRButton(@"Copy Report", self, @selector(copyReport:))])]];
-    [stack setOrientation:NSUserInterfaceLayoutOrientationVertical];
-    [stack setAlignment:NSLayoutAttributeLeading];
-    [stack setSpacing:7];
-    [stack setEdgeInsets:NSEdgeInsetsMake(12, 14, 12, 14)];
-    [stack setTranslatesAutoresizingMaskIntoConstraints:NO];
+        MRRow(@[MRButton(@"Copy MRPI Report", self, @selector(copyReport:))])]);
+}
+
+static NSTextField *NDSourceLabel(NSString *s)
+{
+    NSTextField *f = MRLabel(s);
+    [f setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize] - 1]];
+    [f setTextColor:[NSColor secondaryLabelColor]];
+    return f;
+}
+
+// Tab 2: Huntington's disease, caudate head indices on one axial image.
+- (NSView *)buildHuntingtonPane
+{
+    NSImage *scheme = NDGReferenceImage(@"ref-huntington");
+    NSImageView *iv = [NSImageView imageViewWithImage:scheme ?: [[NSImage alloc] initWithSize:NSMakeSize(1, 1)]];
+    [iv setImageScaling:NSImageScaleProportionallyDown];
+    [iv setTranslatesAutoresizingMaskIntoConstraints:NO];
+    CGFloat h = scheme ? MIN(300, NDTextWidth * scheme.size.height / MAX(1, scheme.size.width)) : 1;
+    [[iv.widthAnchor constraintEqualToConstant:NDTextWidth] setActive:YES];
+    [[iv.heightAnchor constraintEqualToConstant:h] setActive:YES];
+
+    self.hdResultsField = [NSTextField wrappingLabelWithString:@""];
+    [self.hdResultsField setFont:[NSFont monospacedSystemFontOfSize:[NSFont smallSystemFontSize] weight:NSFontWeightRegular]];
+    [self.hdResultsField setSelectable:YES];
+    [self.hdResultsField setPreferredMaxLayoutWidth:NDTextWidth];
+    self.hdStatusLabel = MRLabel(@"");
+    [self.hdStatusLabel setTextColor:[NSColor secondaryLabelColor]];
+
+    NSButton *snap = [NSButton checkboxWithTitle:@"Snap FH and CC to the ventricle walls" target:self action:@selector(hdSnapChanged:)];
+    [snap setControlSize:NSControlSizeSmall];
+    [snap setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+    [snap setState:[[NSUserDefaults standardUserDefaults] boolForKey:NDKeyHDSnap] ? NSControlStateValueOn : NSControlStateValueOff];
+
+    return NDColumn(@[
+        MRHeading(@"Huntington's disease: caudate head atrophy"),
+        MRLabel(@"Open an axial T1, T2 or CT series (or the MRPI tab's AC–PC axial images) and go to the image that shows "
+                @"the heads of the caudate nuclei best, usually at the level of the foramina of Monro, parallel to AC–PC. "
+                @"Draw the 3 lines on that one image, in this order (the next tool is selected for you):"),
+        iv,
+        NDSourceLabel(@"Diagram: F. Gaillard, Radiopaedia.org, case rID 10768 (CC BY-NC-SA 3.0), cropped."),
+        MRLabel(@"FH: the largest width of the frontal horns, from the lateral tip of one to the other.\n"
+                @"CC: the least distance between the heads of the caudate nuclei (medial borders).\n"
+                @"IT: from the inner table of the skull to the inner table, along the same line as CC."),
+        MRRow(@[[self toolButton:@"Frontal Horns (FH)" kind:NDKindHDFH action:@selector(armHDFH:)],
+                [self toolButton:@"Intercaudate (CC)" kind:NDKindHDCC action:@selector(armHDCC:)],
+                [self toolButton:@"Inner Table (IT)" kind:NDKindHDIT action:@selector(armHDIT:)],
+                MRButton(@"Stop Drawing", self, @selector(disarm:))]),
+        snap,
+        self.hdStatusLabel,
+        MRHeading(@"Results"),
+        self.hdResultsField,
+        MRLabel(@"Normal ranges (Ho et al., AJNR 1995): FH/CC 2.2–2.6 (falls with age as the frontal horns enlarge); "
+                @"CC/IT 0.09–0.12. Caudate atrophy lowers FH/CC towards 1 and raises CC/IT. "
+                @"Not specific to Huntington's disease."),
+        MRRow(@[MRButton(@"Copy Huntington Report", self, @selector(copyHDReport:)),
+                MRButton(@"Clear Lines", self, @selector(clearHD:))])]);
+}
+
+- (void)buildPanel
+{
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    self.panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, NDPanelWidth, 640)
+                                            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskUtilityWindow
+                                              backing:NSBackingStoreBuffered defer:NO];
+    [self.panel setTitle:@"Neurodegeneration"];
+    [self.panel setFloatingPanel:YES];
+    [self.panel setLevel:NSFloatingWindowLevel];
+    [self.panel setHidesOnDeactivate:NO];
+    [self.panel setReleasedWhenClosed:NO];
+    [self.panel setDelegate:self];
+
+    self.languagePopup = MRPopup(@[@"Русский", @"English"], [d integerForKey:MRKeyLanguage], self, @selector(optionChanged:));
+    self.paneControl = [NSSegmentedControl segmentedControlWithLabels:@[@"MRPI (PSP)", @"Huntington", @"Dementia scales"]
+                                                         trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                               target:self action:@selector(paneChanged:)];
+    [self.paneControl setSegmentStyle:NSSegmentStyleAutomatic];
+    self.dementia = [[NDGDementiaPane alloc] initWithWidth:NDPanelWidth textWidth:NDTextWidth];
+    __weak NDGController *weakSelf = self;
+    self.dementia.layoutChanged = ^{
+        NDGController *me = weakSelf;
+        if (me && [me.paneControl selectedSegment] == 2) [me showPane:2];
+    };
+    self.panes = @[[self buildMRPIPane], [self buildHuntingtonPane], [self.dementia view]];
+
+    NSStackView *top = MRRow(@[self.paneControl, MRLabel(@"Report:"), self.languagePopup]);
+    [top setTranslatesAutoresizingMaskIntoConstraints:NO];
+    NSBox *line = [[NSBox alloc] init];
+    [line setBoxType:NSBoxSeparator];
+    [line setTranslatesAutoresizingMaskIntoConstraints:NO];
+    self.paneHost = [[NSView alloc] init];
+    [self.paneHost setTranslatesAutoresizingMaskIntoConstraints:NO];
+
     NSView *content = [self.panel contentView];
-    [content addSubview:stack];
+    [content addSubview:top];
+    [content addSubview:line];
+    [content addSubview:self.paneHost];
     [NSLayoutConstraint activateConstraints:@[
-        [stack.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
-        [stack.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
-        [stack.topAnchor constraintEqualToAnchor:content.topAnchor],
-        [stack.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
-        [stack.widthAnchor constraintEqualToConstant:420]]];
+        [top.topAnchor constraintEqualToAnchor:content.topAnchor constant:10],
+        [top.centerXAnchor constraintEqualToAnchor:content.centerXAnchor],
+        [line.topAnchor constraintEqualToAnchor:top.bottomAnchor constant:8],
+        [line.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [line.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [self.paneHost.topAnchor constraintEqualToAnchor:line.bottomAnchor],
+        [self.paneHost.leadingAnchor constraintEqualToAnchor:content.leadingAnchor],
+        [self.paneHost.trailingAnchor constraintEqualToAnchor:content.trailingAnchor],
+        [self.paneHost.bottomAnchor constraintEqualToAnchor:content.bottomAnchor],
+        [content.widthAnchor constraintEqualToConstant:NDPanelWidth]]];
+    NSInteger pane = MAX(0, MIN(2, [d integerForKey:NDKeyPane]));
+    [self.paneControl setSelectedSegment:pane];
+    [self showPane:pane];
     [self updateResults];
+    [self updateHDResults];
+}
+
+// Shows one tab; the panel takes that tab's height, keeping its top edge where it is.
+- (void)showPane:(NSInteger)index
+{
+    if (index < 0 || index >= (NSInteger)[self.panes count]) return;
+    for (NSView *v in [[self.paneHost subviews] copy]) [v removeFromSuperview];
+    NSView *pane = self.panes[(NSUInteger)index];
+    [self.paneHost addSubview:pane];
+    [NSLayoutConstraint activateConstraints:@[
+        [pane.topAnchor constraintEqualToAnchor:self.paneHost.topAnchor],
+        [pane.leadingAnchor constraintEqualToAnchor:self.paneHost.leadingAnchor],
+        [pane.trailingAnchor constraintEqualToAnchor:self.paneHost.trailingAnchor],
+        [pane.bottomAnchor constraintEqualToAnchor:self.paneHost.bottomAnchor]]];
+    NSView *content = [self.panel contentView];
+    [content layoutSubtreeIfNeeded];
+    NSSize size = [content fittingSize];
+    NSRect frame = [self.panel frame];
+    NSRect want = [self.panel frameRectForContentRect:NSMakeRect(0, 0, NDPanelWidth, size.height)];
+    want.origin = NSMakePoint(frame.origin.x, NSMaxY(frame) - want.size.height);
+    // Keep it on the screen.
+    NSRect screen = [[self.panel screen] ?: [NSScreen mainScreen] visibleFrame];
+    if (want.origin.y < NSMinY(screen)) want.origin.y = NSMinY(screen);
+    [self.panel setFrame:want display:YES animate:NO];
+}
+
+- (void)paneChanged:(id)sender
+{
+    NSInteger index = [self.paneControl selectedSegment];
+    [[NSUserDefaults standardUserDefaults] setInteger:index forKey:NDKeyPane];
+    [self disarm:nil];
+    [self stopEraser];
+    [self showPane:index];
+}
+
+// Age from the study of this viewer (date of birth and study date), or -1.
+static NSInteger NDAgeOfViewer(ViewerController *v, NSString **uidOut)
+{
+    if (uidOut) *uidOut = nil;
+    NSInteger age = -1;
+    @try {
+        NSArray *files = [v fileList:[v curMovieIndex]];
+        id study = [files count] ? [[files objectAtIndex:0] valueForKeyPath:@"series.study"] : nil;
+        id birth = [study valueForKey:@"dateOfBirth"], date = [study valueForKey:@"date"];
+        id uid = [study valueForKey:@"studyInstanceUID"];
+        if (uidOut && [uid isKindOfClass:[NSString class]]) *uidOut = uid;
+        if ([birth isKindOfClass:[NSDate class]]) {
+            NSDate *when = [date isKindOfClass:[NSDate class]] ? date : [NSDate date];
+            NSDateComponents *c = [[NSCalendar currentCalendar] components:NSCalendarUnitYear fromDate:birth toDate:when options:0];
+            if ([c year] >= 0 && [c year] < 130) age = [c year];
+        }
+    } @catch (NSException *e) {}
+    return age;
 }
 
 - (void)showForViewer:(ViewerController *)viewer
@@ -450,9 +624,15 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     if (viewer && ![self isOwnViewer:viewer]) self.candidate = viewer;
     [self.viewerLabel setStringValue:[NSString stringWithFormat:@"Series: %@", [[self.candidate window] title] ?: @"—"]];
     if (!self.hasSession) [self setStatus:@"Choose how to find the midline, then click “Start”."];
+    if (self.candidate) {
+        NSString *uid = nil;
+        NSInteger age = NDAgeOfViewer(self.candidate, &uid);
+        [self.dementia setStudy:uid age:age];
+    }
     if (![self.panel isVisible]) {
         NSRect vf = [[(viewer ?: self.candidate) window] frame];
         [self.panel setFrameTopLeftPoint:NSMakePoint(NSMaxX(vf) - NSWidth([self.panel frame]) - 20, NSMaxY(vf) - 40)];
+        [self showPane:[self.paneControl selectedSegment]];
     }
     [self.panel orderFront:nil];
 }
@@ -476,6 +656,8 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     if (c1 > 0) [d setDouble:c1 forKey:MRKeyCutMRPI];
     if (c2 > 0) [d setDouble:c2 forKey:MRKeyCutMRPI2];
     [self updateResults];
+    [self updateHDResults];
+    [self.dementia updateResults];
 }
 
 - (void)viewerClosed:(NSNotification *)note
@@ -494,6 +676,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     if (v == self.armedViewer) [self disarm:nil];
     if (v == self.candidate) self.candidate = nil;
     if (v == self.target) self.target = nil;
+    if (v == self.hdViewer) { self.hdViewer = nil; [self scheduleResults]; }
     if (self.hasSession) [self scheduleResults];
 }
 
@@ -554,7 +737,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     ViewerController *v = self.candidate ?: [ViewerController frontMostDisplayed2DViewer];
     // Started again in the window that already shows the sagittal images: its volume is reused.
     BOOL reuse = v && v == self.sagViewer && self.volumeData;
-    if (!v || ([self isOwnViewer:v] && !reuse)) { [self setStatus:@"Open the 3D T1-weighted series and choose Plugins › MRPI from its window."]; NSBeep(); return; }
+    if (!v || ([self isOwnViewer:v] && !reuse)) { [self setStatus:@"Open the 3D T1-weighted series and choose Plugins › Neurodegeneration from its window."]; NSBeep(); return; }
     if (self.busy) return;
     [self disarm:nil];
     [self stopEraser];
@@ -882,6 +1065,98 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
       message:@"Drawing: frontal horns, one line at their largest left-to-right width (lateral wall to lateral wall)."];
 }
 
+#pragma mark Huntington tab: drawing
+
+// The viewer for the caudate lines: the frontmost 2D viewer, unless it shows the plugin's sagittal
+// or oblique coronal images (then the plugin's AC–PC axial images, if they are open).
+- (ViewerController *)hdTargetViewer
+{
+    ViewerController *v = [ViewerController frontMostDisplayed2DViewer];
+    if (!v || v == self.sagViewer || v == self.scpViewer) {
+        NSArray *displayed = [ViewerController getDisplayed2DViewers];
+        if (self.axViewer && [displayed containsObject:self.axViewer]) return self.axViewer;
+        if (self.hdViewer && [displayed containsObject:self.hdViewer]) return self.hdViewer;
+        if (self.candidate && self.candidate != self.sagViewer && [displayed containsObject:self.candidate]) return self.candidate;
+        return nil;
+    }
+    return v;
+}
+
+- (void)armHD:(NSString *)kind sender:(id)sender message:(NSString *)message
+{
+    if (sender && [self.armedKind isEqualToString:kind]) { [self disarm:nil]; return; }
+    dispatch_async(dispatch_get_main_queue(), ^{ [self updateToolButtons]; });
+    ViewerController *v = [self hdTargetViewer];
+    if (!v) {
+        [self.hdStatusLabel setStringValue:@"Open an axial series (or the AC–PC axial images of the MRPI tab) first."];
+        NSBeep(); return;
+    }
+    if (self.hdViewer && v != self.hdViewer && [[ViewerController getDisplayed2DViewers] containsObject:self.hdViewer])
+        [self removeROIsNamed:@[NDNameHDFH, NDNameHDCC, NDNameHDIT] fromViewer:self.hdViewer];   // one viewer at a time
+    if (v != self.hdViewer) { self.hdViewer = v; [self scheduleResults]; }
+    [self arm:kind viewer:v message:nil];
+    [self.hdStatusLabel setStringValue:message];
+}
+
+- (void)armHDFH:(id)sender
+{
+    [self armHD:NDKindHDFH sender:sender message:@"Drawing FH: the largest width of the frontal horns, lateral tip to lateral tip."];
+}
+
+- (void)armHDCC:(id)sender
+{
+    [self armHD:NDKindHDCC sender:sender message:@"Drawing CC: the least distance between the caudate heads, on the same image."];
+}
+
+- (void)armHDIT:(id)sender
+{
+    [self armHD:NDKindHDIT sender:sender message:@"Drawing IT: inner table to inner table of the skull, along the CC line, on the same image."];
+}
+
+- (void)hdSnapChanged:(NSButton *)sender
+{
+    [[NSUserDefaults standardUserDefaults] setBool:[sender state] == NSControlStateValueOn forKey:NDKeyHDSnap];
+}
+
+- (void)clearHD:(id)sender
+{
+    [self disarm:nil];
+    if (self.hdViewer) {
+        [self removeROIsNamed:@[NDNameHDFH, NDNameHDCC, NDNameHDIT] fromViewer:self.hdViewer];
+        [self.hdViewer needsDisplayUpdate];
+    }
+    [self.hdStatusLabel setStringValue:@""];
+    [self scheduleResults];
+}
+
+// A finished caudate line: named, snapped (FH, CC), replacing the earlier line of its kind;
+// then the next tool is selected.
+- (void)finishHDLine:(ROI *)roi kind:(NSString *)kind pix:(DCMPix *)pix viewer:(ViewerController *)v
+{
+    NSString *name = [kind isEqualToString:NDKindHDFH] ? NDNameHDFH : [kind isEqualToString:NDKindHDCC] ? NDNameHDCC : NDNameHDIT;
+    // The colours of the diagram: FH blue, CC red, IT purple.
+    RGBColor color = [kind isEqualToString:NDKindHDFH] ? MRColor(60, 170, 255) : [kind isEqualToString:NDKindHDCC] ? MRColor(255, 80, 50) : MRColor(170, 100, 255);
+    [self removeROIsNamed:@[name] fromViewer:v];
+    NSArray *points = [roi points];
+    if (![kind isEqualToString:NDKindHDIT] && [[NSUserDefaults standardUserDefaults] boolForKey:NDKeyHDSnap] && [pix fImage] && ![pix isRGB]) {
+        MRPt a = MRPtOf([points objectAtIndex:0]), b = MRPtOf([points lastObject]);
+        MRImage im = MRImageOfPix(pix);
+        // CSF inside the line, tissue beyond its ends: the ends move to the ventricle walls.
+        if (MRSnapLine(&im, &a, &b, 0, 2.0) > 0) {
+            [[points objectAtIndex:0] setPoint:NSMakePoint(a.x, a.y)];
+            [[points lastObject] setPoint:NSMakePoint(b.x, b.y)];
+        }
+    }
+    [roi setName:name];
+    [roi setColor:color];
+    [roi recompute];
+    [v needsDisplayUpdate];
+    if ([kind isEqualToString:NDKindHDFH]) [self armHDCC:nil];
+    else if ([kind isEqualToString:NDKindHDCC]) [self armHDIT:nil];
+    else { [self disarm:nil]; [self.hdStatusLabel setStringValue:@"FH, CC and IT drawn. Drag any end to adjust; the indices update."]; }
+    [self scheduleResults];
+}
+
 // A ROI of this viewer with this name: the one on the current image, else the first found.
 - (void)findROINamed:(NSString *)name inViewer:(ViewerController *)v roi:(ROI **)roiOut pix:(DCMPix **)pixOut list:(NSMutableArray **)listOut
 {
@@ -939,8 +1214,9 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
     ROI *roi = [note object];
     if (![roi isKindOfClass:[ROI class]]) return;
     [self considerROI:roi];
-    if (!self.hasSession) return;
     NSString *name = [roi name];
+    if ([name hasPrefix:@"HD "]) { [self scheduleResults]; return; }
+    if (!self.hasSession) return;
     if ([name isEqualToString:MRNameUpper] || [name isEqualToString:MRNameLower] || [name isEqualToString:MRNameTop] ||
         [name isEqualToString:MRNameSeedPons] || [name isEqualToString:MRNameSeedMidbrain]) [self scheduleRegrow];
     if ([name hasPrefix:@"MRPI"]) [self scheduleResults];
@@ -948,6 +1224,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 
 - (void)roiRemoved:(NSNotification *)note
 {
+    if (self.hdViewer) [self scheduleResults];
     if (!self.hasSession) return;
     [self scheduleResults];
     // A deleted top line (or seed) changes what is grown; growRegions does nothing unless the
@@ -959,7 +1236,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
 // Nothing is changed inside the notification (the viewer may be walking its ROI list).
 - (void)considerROI:(ROI *)roi
 {
-    if (!self.armedKind || ![roi isKindOfClass:[ROI class]] || [[roi name] hasPrefix:@"MRPI"]) return;
+    if (!self.armedKind || ![roi isKindOfClass:[ROI class]] || [[roi name] hasPrefix:@"MRPI"] || [[roi name] hasPrefix:@"HD "]) return;
     ViewerController *v = self.armedViewer;
     if (!v || ![self viewer:v holdsROI:roi pix:NULL]) return;     // (curView is never read: see MRGraveyard)
     long want = [self.armedKind isEqualToString:MRKindSeed] ? t2DPoint : tMesure;
@@ -987,6 +1264,7 @@ static NSTextField *MRNumberField(double value, id target, SEL action)
             if ([kind isEqualToString:MRKindLines]) [self adoptLine:r pix:pix];
             else if ([kind isEqualToString:MRKindSeed]) [self adoptSeed:r pix:pix];
             else if ([kind isEqualToString:MRKindTop]) [self adoptTop:r];
+            else if ([kind hasPrefix:@"HD-"]) [self finishHDLine:r kind:kind pix:pix viewer:v];
             else [self finishLine:r kind:kind pix:pix viewer:v];
         } else if (tries < 3000) {
             [self poll:r kind:kind viewer:v tries:tries + 1];
@@ -1189,7 +1467,7 @@ static NSString *MRKeyOf(MRLine l)
         long n = MRGrowLimited(&im, MRSeedOf(regions[i].seed), limits, hasTop ? 3 : 2, MRLineReach, level, mask, &thr, msg, (int)sizeof msg);
         if (n <= 0) memset(mask, 0, (size_t)(w * h));             // removes the old region
         [self putMask:mask named:regions[i].name color:regions[i].color pix:pix list:list];
-        if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %s", regions[i].label, msg]]; continue; }
+        if (n <= 0) { [messages addObject:[NSString stringWithFormat:@"%@: %@", regions[i].label, [NSString stringWithUTF8String:msg] ?: @""]]; continue; }
         double area = n * im.sx * im.sy;
         if (i == 0 && (area < 250 || area > 1100)) [messages addObject:[NSString stringWithFormat:@"Pons area %.0f mm² is unusual: check it.", area]];
         if (i == 1 && (area < 40 || area > 300)) [messages addObject:[NSString stringWithFormat:@"Midbrain area %.0f mm² is unusual: check it and the top line.", area]];
@@ -1327,7 +1605,7 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     if (!self.eraserMonitor) {
         if (![self needSession]) { [self updateToolButtons]; return; }
         [self disarm:nil];
-        __weak MRPIController *weakSelf = self;
+        __weak NDGController *weakSelf = self;
         self.eraserMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp
                                                                    handler:^NSEvent *(NSEvent *e) { return [weakSelf eraserEvent:e]; }];
     }
@@ -1613,6 +1891,8 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
         self.resultsPending = NO;
         [self collectMeasures];
         [self updateResults];
+        [self collectHD];
+        [self updateHDResults];
     });
 }
 
@@ -1698,6 +1978,97 @@ static void MRMaskFromBrush(ROI *r, unsigned char *mask, long w, long h)
     [s appendFormat:@"Frontal horns  %@ mm (%@ lines)\n", MRFormat(_measures.fh, 1, NO), fh ? fh[@"n"] : @0];
     [s appendFormat:@"MRPI 2.0       %@%@", MRFormat(mrpi2, 2, NO), flag(mrpi2, cut2)];
     [self.resultsField setStringValue:s];
+}
+
+#pragma mark Huntington tab: results
+
+// FH, CC and IT from the Huntington viewer: the lines of the image holding most of them.
+- (void)collectHD
+{
+    NSMutableDictionary *hd = [NSMutableDictionary dictionary];
+    ViewerController *v = self.hdViewer;
+    if (v && [[ViewerController getDisplayed2DViewers] containsObject:v]) {
+        NSArray *perSlice = [v roiList:0];
+        NSMutableDictionary *where = [NSMutableDictionary dictionary];
+        for (NSUInteger sl = 0; sl < [perSlice count]; sl++)
+            for (ROI *r in [perSlice objectAtIndex:sl]) {
+                NSString *name = [r name];
+                if (![name hasPrefix:@"HD "] || [r type] != tMesure || [[r points] count] < 2) continue;
+                double mm = [r MesureLength:NULL] * 10.0;
+                if (!(mm > 0)) continue;
+                hd[name] = @(mm);
+                where[name] = @(sl);
+            }
+        NSSet *slices = [NSSet setWithArray:[where allValues]];
+        hd[@"sameImage"] = @([slices count] <= 1);
+    }
+    self.hd = hd;
+}
+
+static double NDRatio(NSNumber *a, NSNumber *b) { return (a && b && [b doubleValue] > 0) ? [a doubleValue] / [b doubleValue] : NAN; }
+
+- (void)updateHDResults
+{
+    double fh = self.hd[NDNameHDFH] ? [self.hd[NDNameHDFH] doubleValue] : NAN;
+    double cc = self.hd[NDNameHDCC] ? [self.hd[NDNameHDCC] doubleValue] : NAN;
+    double it = self.hd[NDNameHDIT] ? [self.hd[NDNameHDIT] doubleValue] : NAN;
+    double r1 = NDRatio(self.hd[NDNameHDFH], self.hd[NDNameHDCC]), r2 = NDRatio(self.hd[NDNameHDCC], self.hd[NDNameHDIT]);
+    NSString *(^flag)(double, double, double) = ^NSString *(double x, double lo, double hi) {
+        if (!isfinite(x)) return @"";
+        if (x < lo) return @"  BELOW the normal range";
+        if (x > hi) return @"  ABOVE the normal range";
+        return @"  (normal range)";
+    };
+    NSMutableString *s = [NSMutableString string];
+    [s appendFormat:@"FH  frontal horns       %@ mm\n", MRFormat(fh, 1, NO)];
+    [s appendFormat:@"CC  intercaudate        %@ mm\n", MRFormat(cc, 1, NO)];
+    [s appendFormat:@"IT  inner table         %@ mm\n", MRFormat(it, 1, NO)];
+    [s appendFormat:@"FH/CC  %@   normal 2.2–2.6%@\n", MRFormat(r1, 2, NO), flag(r1, 2.2, 2.6)];
+    [s appendFormat:@"CC/IT  %@  normal 0.09–0.12%@", MRFormat(r2, 3, NO), flag(r2, 0.09, 0.12)];
+    if (self.hd[@"sameImage"] && ![self.hd[@"sameImage"] boolValue])
+        [s appendString:@"\nNote: the lines are not all on the same image."];
+    [self.hdResultsField setStringValue:s];
+}
+
+- (NSString *)hdReportText
+{
+    BOOL ru = [[NSUserDefaults standardUserDefaults] integerForKey:MRKeyLanguage] == 0;
+    NSNumber *fh = self.hd[NDNameHDFH], *cc = self.hd[NDNameHDCC], *it = self.hd[NDNameHDIT];
+    if (!fh || !cc) return nil;
+    double r1 = NDRatio(fh, cc), r2 = NDRatio(cc, it);
+    NSString *(^cmp)(double, double, double) = ^NSString *(double x, double lo, double hi) {
+        if (ru) return x < lo ? @"ниже нормы" : x > hi ? @"выше нормы" : @"в пределах нормы";
+        return x < lo ? @"below the normal range" : x > hi ? @"above the normal range" : @"within the normal range";
+    };
+    NSMutableString *s = [NSMutableString string];
+    if (ru) {
+        [s appendFormat:@"Ширина передних рогов боковых желудочков (FH) %@ мм, расстояние между головками хвостатых ядер (CC) %@ мм",
+         MRFormat([fh doubleValue], 1, YES), MRFormat([cc doubleValue], 1, YES)];
+        if (it) [s appendFormat:@", расстояние между внутренними пластинками костей свода черепа (IT) %@ мм", MRFormat([it doubleValue], 1, YES)];
+        [s appendFormat:@". Индекс FH/CC = %@ (%@; норма 2,2–2,6)", MRFormat(r1, 2, YES), cmp(r1, 2.2, 2.6)];
+        if (isfinite(r2)) [s appendFormat:@", индекс CC/IT = %@ (%@; норма 0,09–0,12)", MRFormat(r2, 3, YES), cmp(r2, 0.09, 0.12)];
+        [s appendString:@"."];
+    } else {
+        [s appendFormat:@"Frontal horn width (FH) %@ mm, intercaudate distance (CC) %@ mm",
+         MRFormat([fh doubleValue], 1, NO), MRFormat([cc doubleValue], 1, NO)];
+        if (it) [s appendFormat:@", inner table width (IT) %@ mm", MRFormat([it doubleValue], 1, NO)];
+        [s appendFormat:@". FH/CC ratio %@ (%@; normal 2.2–2.6)", MRFormat(r1, 2, NO), cmp(r1, 2.2, 2.6)];
+        if (isfinite(r2)) [s appendFormat:@", CC/IT ratio %@ (%@; normal 0.09–0.12)", MRFormat(r2, 3, NO), cmp(r2, 0.09, 0.12)];
+        [s appendString:@"."];
+    }
+    return s;
+}
+
+- (void)copyHDReport:(id)sender
+{
+    [self collectHD];
+    [self updateHDResults];
+    NSString *text = [self hdReportText];
+    if (!text) { [self.hdStatusLabel setStringValue:@"Draw at least FH and CC first."]; NSBeep(); return; }
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    [pb clearContents];
+    [pb setString:text forType:NSPasteboardTypeString];
+    [self.hdStatusLabel setStringValue:@"Report copied to the clipboard."];
 }
 
 - (NSString *)reportText

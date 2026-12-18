@@ -1,8 +1,12 @@
-MRPI for Horos — version @VERSION@
-==============================
+Neurodegeneration (formerly MRPI) for Horos — version @VERSION@
+============================================================
 
-Guided, semi-automatic Magnetic Resonance Parkinsonism Index (MRPI) and MRPI 2.0 on a 3D
-T1-weighted series. The plugin finds the midsagittal plane, outlines the pons and midbrain,
+Three tabs: (1) MRPI (PSP): guided, semi-automatic Magnetic Resonance Parkinsonism Index
+(MRPI) and MRPI 2.0 on a 3D T1-weighted series; (2) Huntington: FH/CC and CC/IT caudate
+indices; (3) Dementia scales: MTA, ERICA, posterior atrophy (Koedam), GCA and Kipps, with
+reference images, grades, scores and a report sentence.
+
+MRPI tab: The plugin finds the midsagittal plane, outlines the pons and midbrain,
 builds the oblique coronal (SCP) and axial (AC-PC) images, snaps your lines to the edges,
 assigns sides and calculates the indices. You place the landmarks and check every outline.
 
@@ -21,17 +25,17 @@ REQUIREMENTS
 INSTALL
 -------
 1. Quit Horos.
-2. Double-click "Install MRPI.command". If macOS blocks it: System Settings >
+2. Double-click "Install Neurodegeneration.command" (it replaces an installed MRPI plugin). If macOS blocks it: System Settings >
    Privacy & Security > "Open Anyway", then double-click it again.
-3. Open Horos. Plugins > Plugins Manager should list MRPI as loaded.
+3. Open Horos. Plugins > Plugins Manager should list Neurodegeneration as loaded.
 
-To remove it: delete ~/Library/Application Support/Horos/Plugins/MRPI.osirixplugin
+To remove it: delete ~/Library/Application Support/Horos/Plugins/Neurodegeneration.osirixplugin
 
 
 HOW TO USE
 ----------
 Open a 3D T1-weighted series (slices <= 1.5 mm), then Plugins > ROI Tools >
-MRPI (Parkinsonism Index). In the panel:
+Neurodegeneration, tab "MRPI (PSP)". In the panel:
 
 1. "Start: Sagittal Images": a new series of sagittal images aligned to the midline opens on
    the midsagittal image.
@@ -56,3 +60,19 @@ MRPI (Parkinsonism Index). In the panel:
 Results update as you edit. "Copy Report" copies a sentence (Russian or English). Cut-offs
 (default MRPI >= 13.55, Quattrone 2008; MRPI 2.0 >= 2.18, Quattrone 2018) can be changed in
 the panel. Each copied result is kept in ~/Library/Application Support/MRPI/.
+
+
+HUNTINGTON TAB
+--------------
+On one axial image through the caudate heads draw FH (largest width of the frontal horns), CC
+(least distance between the caudate heads) and IT (inner table to inner table along CC).
+FH/CC (normal 2.2-2.6) and CC/IT (normal 0.09-0.12; Ho et al., AJNR 1995) are shown and copied.
+
+
+DEMENTIA SCALES TAB
+-------------------
+Choose MTA, ERICA, Koedam (PA), GCA or Kipps; click the reference images to enlarge them; pick a
+score per side; "Copy Dementia Report". The MTA cut-off follows the patient's age. The reference
+images come from open-access papers (CC BY / CC BY-NC; sources are shown under each image). Your
+own images with the same names in ~/Library/Application Support/Neurodegeneration/References/
+replace them.
