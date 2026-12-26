@@ -1,5 +1,12 @@
 # Changes
 
+## 2.1 (26 December 2026)
+- Kipps scale: reference images for the **frontal** grades (superomedial/dorsolateral and orbital
+  cortex, 0–4) and the **posterior temporal** grades (0–4), next to the anterior temporal ones. A
+  switch chooses the region; each has its own slice, grades and sources. All six scores stay visible.
+- The frontal images were rated with the related scale of Davies et al. The posterior temporal images
+  are examples with the same MTA grade, because Kipps' own are not openly licensed.
+
 ## 2.0 (18 December 2026)
 - Renamed **Neurodegeneration** (was MRPI). The installers remove the old MRPI plugin. The panel
   has three tabs: *MRPI (PSP)* (unchanged), *Huntington* and *Dementia scales*. One report-language

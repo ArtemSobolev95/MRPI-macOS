@@ -19,11 +19,12 @@ Formerly **MRPI**. A plugin for the **IsiX DICOM Viewer** and **Horos** with thr
 
 ## Download
 
-Current version: **2.0**. Click the package for your viewer:
+Current version: **2.1** (IsiX); the Horos package is still 2.0, without the frontal and posterior
+temporal Kipps images. Click the package for your viewer:
 
 | Viewer | Download | macOS | Mac |
 |---|---|---|---|
-| IsiX DICOM Viewer 6+ (GitHub build) | [**Neurodegeneration-IsiX-2.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/Neurodegeneration-IsiX-2.0.zip) | 15 or later | Apple silicon and Intel |
+| IsiX DICOM Viewer 6+ (GitHub build) | [**Neurodegeneration-IsiX-2.1.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/Neurodegeneration-IsiX-2.1.zip) | 15 or later | Apple silicon and Intel |
 | Horos 4.0.x (3.3.x untested) | [**Neurodegeneration-Horos-2.0.zip**](https://github.com/ArtemSobolev95/MRPI-macOS/raw/main/downloads/Neurodegeneration-Horos-2.0.zip) | 11 or later | Apple silicon and Intel |
 
 The App Store version of IsiX loads no plugins; use the
@@ -52,7 +53,8 @@ sentence in Russian or English.
 
 Choose a scale (MTA, ERICA, Koedam, GCA, Kipps). The tab shows reference images (click them to see
 them full size), where to rate, the grades and the cut-off. Pick a score for each side (for Kipps:
-frontal, anterior temporal and posterior temporal, each side). The MTA cut-off follows the
+frontal, anterior temporal and posterior temporal, each side; a switch shows the images and grades of
+each region. The posterior temporal images are examples with the same MTA grade, not Kipps' own). The MTA cut-off follows the
 patient's age, read from the study (≥ 2 under 75 years, ≥ 3 at 75 or older). **Copy Dementia
 Report** copies one sentence with every scale rated. Scores are cleared when you open the panel on
 another study. The reference images and their licences are listed in

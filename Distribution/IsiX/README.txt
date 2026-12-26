@@ -74,7 +74,8 @@ FH/CC (normal 2.2-2.6) and CC/IT (normal 0.09-0.12; Ho et al., AJNR 1995) are sh
 DEMENTIA SCALES TAB
 -------------------
 Choose MTA, ERICA, Koedam (PA), GCA or Kipps; click the reference images to enlarge them; pick a
-score per side; "Copy Dementia Report". The MTA cut-off follows the patient's age. The reference
+score per side; "Copy Dementia Report". For Kipps, a switch shows the frontal, anterior temporal or
+posterior temporal images (the last are examples with the same MTA grade, not Kipps' own). The MTA cut-off follows the patient's age. The reference
 images come from open-access papers (CC BY / CC BY-NC; sources are shown under each image). Your
 own images with the same names in ~/Library/Application Support/Neurodegeneration/References/
 replace them.

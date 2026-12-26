@@ -8,6 +8,7 @@
 #import "NDGDementiaPane.h"
 
 static NSString *const NDKeyScale = @"NeurodegenerationDementiaScale";
+static NSString *const NDKeyRegion = @"NeurodegenerationKippsRegion";    // region whose reference images are shown
 static NSString *const NDKeyLanguage = @"MRPIReportLanguage";     // shared with the other tabs: 0 Russian, 1 English
 
 NSImage *NDGReferenceImage(NSString *name)
@@ -107,18 +108,9 @@ static const NDScale NDScales[] = {
      {{"G", "global", "общая", 3}}, 1},
     {"KIPPS", "Kipps", "Lobar atrophy in frontotemporal dementia, Kipps et al. 2007",
      "ref-kipps",
-     "Coronal T1. Slice I: the last slice through the temporal pole before the temporal stem joins the frontal and "
-     "temporal lobes (frontal and anterior temporal). Slice II: the slice that shows the lateral geniculate nuclei best "
-     "(posterior temporal). Each region and side is rated separately.",
-     "Frontal: 0 normal · 1 mild orbital or superomedial atrophy · 2 definite sulcal widening or flattened basal ganglia · "
-     "3 severe, white matter reduced, basal ganglia concave · 4 cortex a ribbon\n"
-     "Anterior temporal: 0 normal · 1 slight sulcal prominence · 2 sulci definitely widened · 3 gyri ribbon-like · "
-     "4 temporal pole a thin line or absent\n"
-     "Posterior temporal: 0 normal · 1 temporal horn a rim around the hippocampus · 2 temporal horn dilated, hippocampus "
-     "slightly small · 3 small hippocampus in a large temporal horn · 4 extreme atrophy",
+     "", "",                    // per region, see NDKippsRegions
      "Controls were rated 0–1 in every region; 2–4 is atrophy.",
-     "Images: anterior temporal grades and slice I, from the rating protocol of Harper L et al., Brain 2016;139(4):1211–25, "
-     "supplementary material (CC BY 4.0); frontal and posterior temporal grades are not illustrated. Click to enlarge.",
+     "",
      {{"FR", "frontal right", "лобная доля справа", 4}, {"FL", "frontal left", "лобная доля слева", 4},
       {"ATR", "anterior temporal right", "передние отделы височной доли справа", 4},
       {"ATL", "anterior temporal left", "передние отделы височной доли слева", 4},
@@ -126,6 +118,44 @@ static const NDScale NDScales[] = {
       {"PTL", "posterior temporal left", "задние отделы височной доли слева", 4}}, 6},
 };
 static const int NDScaleCount = (int)(sizeof(NDScales) / sizeof(NDScales[0]));
+
+// Kipps: every region has its own slice, grades and reference images.
+typedef struct { const char *segment, *image, *how, *grades, *source; } NDRegion;
+
+static const NDRegion NDKippsRegions[] = {
+    {"Frontal", "ref-kipps-frontal",
+     "Coronal T1, slice I: the last slice through the temporal pole before the temporal stem joins the frontal and "
+     "temporal lobes. The lower row (orbital cortex) is further forward, where the temporal pole first appears. "
+     "Each side is rated separately.",
+     "0  normal\n"
+     "1  mild orbital or superomedial atrophy\n"
+     "2  definite sulcal widening or flattened basal ganglia\n"
+     "3  severe: white matter reduced, basal ganglia concave\n"
+     "4  cortex a ribbon",
+     "Images: Go C et al., Dement Neuropsychol 2012;6(1):12–17, Fig. 1 (CC BY 4.0), rated with the related scale of "
+     "Davies et al. 2009, which grades the frontal regions separately. Click to enlarge."},
+    {"Anterior temporal", "ref-kipps",
+     "Coronal T1, slice I: the last slice through the temporal pole before the temporal stem joins the frontal and "
+     "temporal lobes. Each side is rated separately.",
+     "0  normal\n"
+     "1  slight sulcal prominence\n"
+     "2  sulci definitely widened\n"
+     "3  gyri ribbon-like\n"
+     "4  temporal pole a thin line or absent",
+     "Images: rating protocol of Harper L et al., Brain 2016;139(4):1211–25, supplementary material (CC BY 4.0). "
+     "Click to enlarge."},
+    {"Posterior temporal", "ref-kipps-posterior",
+     "Coronal T1, slice II: the slice that shows the lateral geniculate nuclei best. Each side is rated separately.",
+     "0  normal\n"
+     "1  temporal horn a rim around the hippocampus\n"
+     "2  temporal horn dilated, hippocampus slightly small\n"
+     "3  small hippocampus in a large temporal horn\n"
+     "4  extreme atrophy",
+     "Images: not Kipps' own examples (not openly licensed) but patients with the same MTA grade, at the hippocampal body: "
+     "0–3 Velickaite V et al., Eur Radiol 2018;28(4):1739–47, Fig. 1; 4 Molinder A et al., BMC Neurol 2021;21:289, "
+     "Fig. 1d (both CC BY 4.0). Click to enlarge."},
+};
+static const int NDRegionCount = (int)(sizeof(NDKippsRegions) / sizeof(NDKippsRegions[0]));
 
 static NSString *S(const char *c) { return c ? [NSString stringWithUTF8String:c] : @""; }
 
@@ -148,7 +178,7 @@ static NSStackView *NDRow(NSArray *views)
 @interface NDGDementiaPane ()
 @property (assign) CGFloat width, textWidth;
 @property (strong) NSStackView *stack;
-@property (strong) NSSegmentedControl *scaleControl;
+@property (strong) NSSegmentedControl *scaleControl, *regionControl;
 @property (strong) NDGImageView *imageView;
 @property (strong) NSLayoutConstraint *imageHeight;
 @property (strong) NSTextField *titleLabel, *howLabel, *gradesLabel, *cutoffLabel, *sourceLabel, *resultsField, *statusLabel;
@@ -167,7 +197,7 @@ static NSStackView *NDRow(NSArray *views)
         _width = width;
         _textWidth = textWidth;
         _scores = [NSMutableDictionary dictionary];
-        [[NSUserDefaults standardUserDefaults] registerDefaults:@{NDKeyScale: @0}];
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{NDKeyScale: @0, NDKeyRegion: @0}];
         [self build];
     }
     return self;
@@ -183,6 +213,15 @@ static NSStackView *NDRow(NSArray *views)
                                                                  target:self action:@selector(scaleChanged:)];
     [self.scaleControl setControlSize:NSControlSizeSmall];
     [self.scaleControl setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+
+    // Kipps only: which region's images and grades are shown (all scores stay visible).
+    NSMutableArray *regions = [NSMutableArray array];
+    for (int i = 0; i < NDRegionCount; i++) [regions addObject:S(NDKippsRegions[i].segment)];
+    self.regionControl = [NSSegmentedControl segmentedControlWithLabels:regions trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                                  target:self action:@selector(regionChanged:)];
+    [self.regionControl setControlSize:NSControlSizeSmall];
+    [self.regionControl setFont:[NSFont systemFontOfSize:[NSFont smallSystemFontSize]]];
+    [self.regionControl setSelectedSegment:MAX(0, MIN(NDRegionCount - 1, [[NSUserDefaults standardUserDefaults] integerForKey:NDKeyRegion]))];
 
     self.titleLabel = [NSTextField labelWithString:@""];
     [self.titleLabel setFont:[NSFont boldSystemFontOfSize:[NSFont smallSystemFontSize] + 1]];
@@ -203,6 +242,7 @@ static NSStackView *NDRow(NSArray *views)
     [self.sourceLabel setTextColor:[NSColor secondaryLabelColor]];
     self.howLabel = NDLabel(@"", self.textWidth);
     self.gradesLabel = NDLabel(@"", self.textWidth);
+    [self.gradesLabel setFont:[NSFont monospacedSystemFontOfSize:[NSFont smallSystemFontSize] weight:NSFontWeightRegular]];
     self.cutoffLabel = NDLabel(@"", self.textWidth);
     [self.cutoffLabel setTextColor:[NSColor systemBlueColor]];
 
@@ -234,7 +274,7 @@ static NSStackView *NDRow(NSArray *views)
     [resultsHeading setFont:[NSFont boldSystemFontOfSize:[NSFont smallSystemFontSize] + 1]];
 
     self.stack = [NSStackView stackViewWithViews:@[
-        self.scaleControl, self.titleLabel, self.imageView, self.sourceLabel, self.howLabel, self.gradesLabel,
+        self.scaleControl, self.titleLabel, self.regionControl, self.imageView, self.sourceLabel, self.howLabel, self.gradesLabel,
         self.cutoffLabel, self.scoreBox,
         NDRow(@[NDLabel(@"Age:", 40), self.ageField, NDLabel(@"years (from the study; used for the MTA cut-off)", 360)]),
         resultsHeading, self.resultsField, self.statusLabel, NDRow(@[copy, clear])]];
@@ -265,20 +305,34 @@ static NSStackView *NDRow(NSArray *views)
     if (self.layoutChanged) self.layoutChanged();
 }
 
+- (void)regionChanged:(id)sender
+{
+    [[NSUserDefaults standardUserDefaults] setInteger:[self.regionControl selectedSegment] forKey:NDKeyRegion];
+    [self showScale:[self.scaleControl selectedSegment]];
+    if (self.layoutChanged) self.layoutChanged();
+}
+
+// The Kipps region shown, or NULL for the other scales.
+- (const NDRegion *)currentRegion
+{
+    if (strcmp(self.current->key, "KIPPS") != 0) return NULL;
+    return &NDKippsRegions[MAX(0, MIN(NDRegionCount - 1, [self.regionControl selectedSegment]))];
+}
+
 - (void)showScale:(NSInteger)index
 {
     const NDScale *sc = &NDScales[index];
     [self.titleLabel setStringValue:S(sc->title)];
-    NSImage *im = NDGReferenceImage(S(sc->image));
+    const NDRegion *region = [self currentRegion];
+    [self.regionControl setHidden:region == NULL];
+    NSImage *im = NDGReferenceImage(S(region ? region->image : sc->image));
     [self.imageView setImage:im];
     CGFloat h = 60;
     if (im && im.size.width > 0) h = MIN(330, self.textWidth * im.size.height / im.size.width);
     [self.imageHeight setConstant:ceil(h)];
-    [self.sourceLabel setStringValue:S(sc->source)];
-    [self.howLabel setStringValue:S(sc->how)];
-    [self.gradesLabel setStringValue:S(sc->grades)];
-    [self.gradesLabel setFont:index == 4 ? [NSFont systemFontOfSize:[NSFont smallSystemFontSize]]
-                                         : [NSFont monospacedSystemFontOfSize:[NSFont smallSystemFontSize] weight:NSFontWeightRegular]];
+    [self.sourceLabel setStringValue:S(region ? region->source : sc->source)];
+    [self.howLabel setStringValue:S(region ? region->how : sc->how)];
+    [self.gradesLabel setStringValue:S(region ? region->grades : sc->grades)];
     [self.cutoffLabel setStringValue:S(sc->cutoff)];
 
     for (NSView *v in [[self.scoreBox arrangedSubviews] copy]) { [self.scoreBox removeArrangedSubview:v]; [v removeFromSuperview]; }
@@ -475,7 +529,9 @@ static NSStackView *NDRow(NSArray *views)
         [self.zoomPanel setContentView:iv];
     }
     [(NSImageView *)[self.zoomPanel contentView] setImage:im];
-    [self.zoomPanel setTitle:[NSString stringWithFormat:@"%@ — reference images", S(self.current->title)]];
+    const NDRegion *region = [self currentRegion];
+    [self.zoomPanel setTitle:region ? [NSString stringWithFormat:@"%@ (%@) — reference images", S(self.current->title), [S(region->segment) lowercaseString]]
+                                    : [NSString stringWithFormat:@"%@ — reference images", S(self.current->title)]];
     [self.zoomPanel setContentSize:show];
     [self.zoomPanel center];
     [self.zoomPanel makeKeyAndOrderFront:nil];
